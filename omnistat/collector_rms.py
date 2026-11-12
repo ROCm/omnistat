@@ -56,6 +56,7 @@ class RMSJob(Collector):
         self.__prefix = "rmsjob_"
 
         self.__RMSMetrics = {}
+        self.__kfdIdMapping = {}
         self.__lastAnnotationLabel = None
         self.__rmsJobFileTimeStamp = 0
         self.__rmsJobStepFileTimeStamp = 0
@@ -182,6 +183,13 @@ class RMSJob(Collector):
         labels = ["jobid", "user", "partition", "nodes", "batchflag", "jobstep", "type"]
         self.__RMSMetrics["info"] = Gauge(self.__prefix + "info", "RMS job details", labels)
 
+        # device identity of the GPUs held by the job, which the card labels on
+        # device metrics cannot give since they are relative to each process
+        self.__kfdIdMapping = utils.card_to_kfd_id_mapping()
+        self.__RMSMetrics["gpu_info"] = Gauge(
+            self.__prefix + "gpu_info", "GPUs allocated to the job", ["jobid", "card", "kfd_id"]
+        )
+
         # metric to support user annotations
         self.__RMSMetrics["annotations"] = Gauge(
             self.__prefix + "annotations", "User job annotations", ["marker", "jobid"]
@@ -194,6 +202,7 @@ class RMSJob(Collector):
         """Update registered metrics of interest"""
 
         self.__RMSMetrics["info"].clear()
+        self.__RMSMetrics["gpu_info"].clear()
         self.__RMSMetrics["annotations"].clear()
         jobEnabled = False
 
@@ -212,6 +221,9 @@ class RMSJob(Collector):
                 jobstep=results["RMS_STEP_ID"],
                 type=results["RMS_TYPE"],
             ).set(1)
+
+            for card, kfd_id in self.__kfdIdMapping.items():
+                self.__RMSMetrics["gpu_info"].labels(jobid=results["RMS_JOB_ID"], card=card, kfd_id=kfd_id).set(1)
 
             # Check for user supplied annotations
             if self.__annotationsEnabled:
