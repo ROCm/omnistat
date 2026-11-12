@@ -68,7 +68,9 @@ class ROCMEvents(Collector):
                 sys.exit(1)
             else:
                 self.__numGpus = len(devices)
-                for device in devices:
+                self.__guidMapping = {}
+                for index, device in enumerate(devices):
+                    self.__guidMapping[index] = smi.amdsmi_get_gpu_kfd_info(device)["kfd_id"]
                     self.__events.append(smi.AmdSmiEventReader(device, self.__desiredEventTypes))
         except smi.AmdSmiException as e:
             logging.error("unable to get processor handles")
@@ -97,17 +99,21 @@ class ROCMEvents(Collector):
         """Register metrics of interest"""
 
         metricName = self.__prefix + "throttle_events"
-        self.__GPUmetrics["throttle_events"] = Gauge(metricName, "# of throttling events detected", labelnames=["card"])
+        self.__GPUmetrics["throttle_events"] = Gauge(
+            metricName, "# of throttling events detected", labelnames=["card", "kfd_id"]
+        )
         logging.info("--> [registered] %s (gauge)" % metricName)
         for gpu in range(self.__numGpus):
-            self.__GPUmetrics["throttle_events"].labels(card=gpu).set(0)
+            self.__GPUmetrics["throttle_events"].labels(card=gpu, kfd_id=self.__guidMapping[gpu]).set(0)
             self.__throttle_count.append(0)
         return
 
     def updateMetrics(self):
         """Update registered metrics of interest"""
         for gpu in range(self.__numGpus):
-            self.__GPUmetrics["throttle_events"].labels(card=gpu).set(self.__throttle_count[gpu])
+            self.__GPUmetrics["throttle_events"].labels(card=gpu, kfd_id=self.__guidMapping[gpu]).set(
+                self.__throttle_count[gpu]
+            )
         return
 
     # --------------------------------------------------------------------------------------
