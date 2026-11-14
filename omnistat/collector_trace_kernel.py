@@ -29,7 +29,7 @@ import threading
 import orjson
 from flask import Flask, request
 
-from omnistat.collector_trace_base import BinnedTraceCollector
+from omnistat.collector_trace_base import NO_GPU_LABELS, BinnedTraceCollector
 
 
 class KernelTrace(BinnedTraceCollector):
@@ -57,9 +57,9 @@ class KernelTrace(BinnedTraceCollector):
             records = orjson.loads(request.data)
 
             dispatches = []
-            for gpu_id, kernel, start_ns, end_ns in records:
+            for kfd_id, kernel, start_ns, end_ns in records:
                 kernel_ref = self._intern(kernel)
-                dispatch = (gpu_id, kernel_ref, end_ns, end_ns - start_ns)
+                dispatch = (kfd_id, kernel_ref, end_ns, end_ns - start_ns)
                 dispatches.append(dispatch)
 
             with self.__lock:
@@ -108,7 +108,7 @@ class KernelTrace(BinnedTraceCollector):
                 dispatches = self.__dispatches
                 self.__dispatches = []
 
-        for gpu_id, name, end_ns, duration_ns in dispatches:
+        for kfd_id, name, end_ns, duration_ns in dispatches:
             end_bin = self._bin_for(end_ns)
 
             if not self._in_window(end_bin, first_bin, last_bin):
@@ -116,7 +116,7 @@ class KernelTrace(BinnedTraceCollector):
                 self._late_records += 1
                 continue
 
-            delta = self.__ts.bins[end_bin][(gpu_id, name)]
+            delta = self.__ts.bins[end_bin][(kfd_id, name)]
             delta[0] += 1
             delta[1] += duration_ns
 
@@ -127,13 +127,14 @@ class KernelTrace(BinnedTraceCollector):
         # bin order. running_totals is this generator's private copy, so mutating
         # it as we emit is safe while the sampling thread advances series.totals.
         for interval_bin, kernels in bins:
-            for (gpu_id, name), delta in kernels.items():
-                total = running_totals[(gpu_id, name)]
+            for (kfd_id, name), delta in kernels.items():
+                gpu = self._gpu_labels.get(kfd_id, NO_GPU_LABELS)
+                total = running_totals[(kfd_id, name)]
                 total[0] += delta[0]
                 total[1] += delta[1]
-                yield f'omnistat_kernel_dispatch_count{{{label_defaults},card="{gpu_id}",kernel="{name}"}} {total[0]} {interval_bin}'.encode()
+                yield f'omnistat_kernel_dispatch_count{{{label_defaults},{gpu},kernel="{name}"}} {total[0]} {interval_bin}'.encode()
                 yield b"\n"
-                yield f'omnistat_kernel_total_duration_ns{{{label_defaults},card="{gpu_id}",kernel="{name}"}} {total[1]} {interval_bin}'.encode()
+                yield f'omnistat_kernel_total_duration_ns{{{label_defaults},{gpu},kernel="{name}"}} {total[1]} {interval_bin}'.encode()
                 yield b"\n"
             yield f"omnistat_kernel_late_records{{{label_defaults}}} {self._late_records} {interval_bin}".encode()
             yield b"\n"
