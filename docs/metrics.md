@@ -28,7 +28,8 @@ Note that Omnistat metrics generally fall into one of the two following types:
 - **Node-level metrics**: These are reported once per node and are designated
  with a *Node Metric* heading.
 - **GPU-level metrics**: These are reported for each individual GPU on a node
-  and include a `card` label to distinguish between them. These metric types are denoted
+  and include a `card` label to distinguish between them, as well as a `kfd_id`
+  label identifying the underlying device. These metric types are denoted
   with a *GPU Metric* heading.
 
 In addition, an optional [External](#external) data collector is available to
