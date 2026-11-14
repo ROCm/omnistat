@@ -31,11 +31,11 @@ counters on a per GPU basis and exposes them using the
 "omnistat_hardware_counter" metric, with individual cards and counter names
 denoted by labels. Example:
 
-omnistat_hardware_counter{source="gpu",card="0",name="SQ_WAVES"} 0.0
-omnistat_hardware_counter{source="gpu",card="0",name="SQ_INSTS"} 0.0
-omnistat_hardware_counter{source="gpu",card="0",name="TOTAL_64_OPS"} 0.0
-omnistat_hardware_counter{source="gpu",card="0",name="SQ_INSTS_VALU"} 0.0
-omnistat_hardware_counter{source="gpu",card="0",name="TA_BUSY_avr"} 0.0
+omnistat_hardware_counter{source="gpu",card="0",kfd_id="41810",name="SQ_WAVES"} 0.0
+omnistat_hardware_counter{source="gpu",card="0",kfd_id="41810",name="SQ_INSTS"} 0.0
+omnistat_hardware_counter{source="gpu",card="0",kfd_id="41810",name="TOTAL_64_OPS"} 0.0
+omnistat_hardware_counter{source="gpu",card="0",kfd_id="41810",name="SQ_INSTS_VALU"} 0.0
+omnistat_hardware_counter{source="gpu",card="0",kfd_id="41810",name="TA_BUSY_avr"} 0.0
 """
 
 import json
@@ -140,6 +140,8 @@ class rocprofiler_sdk(Collector):
         self.__mode = mode
         self.__metric = None
 
+        self.__kfd_ids = [sampler.kfd_id for sampler in self.__samplers]
+
         if self.__mode in ["constant", "gpu-id"]:
             self.__update_method = self.updateMetricsConstant
 
@@ -195,7 +197,7 @@ class rocprofiler_sdk(Collector):
                 logging.info(f"{sample_name} {i} counters = {counters}")
 
         metric = "omnistat_hardware_counter"
-        labels = ["source", "card", "name"]
+        labels = ["source", "card", "kfd_id", "name"]
         self.__metric = Gauge(metric, "Performance counter data from rocprofiler-sdk", labelnames=labels)
         logging.info(f"--> [registered] {metric} (gauge)")
 
@@ -207,14 +209,14 @@ class rocprofiler_sdk(Collector):
         for i, sampler in enumerate(self.__samplers):
             values = sampler.sample()
             for j, name in enumerate(self.__names[i]):
-                self.__metric.labels("gpu", i, name).set(values[j])
+                self.__metric.labels("gpu", i, self.__kfd_ids[i], name).set(values[j])
         return
 
     def updateMetricsPeriodic(self):
         for i, sampler in enumerate(self.__samplers):
             values = sampler.sample()
             for j, name in enumerate(self.__names[self.__current_set]):
-                self.__metric.labels("gpu", i, name).set(values[j])
+                self.__metric.labels("gpu", i, self.__kfd_ids[i], name).set(values[j])
 
         self.__current_set = (self.__current_set + 1) % len(self.__names)
 
