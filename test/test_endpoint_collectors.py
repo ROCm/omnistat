@@ -145,12 +145,12 @@ def assert_dispatches(metrics, expected):
     ), "Mismatch between duration and dispatch count label sets"
 
     for label_set, values in metrics[METRIC_KERNEL_DISPATCH_COUNT].items():
-        assert set(dict(label_set).keys()) == {"instance", "card", "kernel"}
+        assert set(dict(label_set).keys()) == {"instance", "card", "kfd_id", "kernel"}
         assert all(v > 0 for v in values)
         assert all(a <= b for a, b in zip(values, values[1:]))
 
     for label_set, values in metrics[METRIC_KERNEL_TOTAL_DURATION].items():
-        assert set(dict(label_set).keys()) == {"instance", "card", "kernel"}
+        assert set(dict(label_set).keys()) == {"instance", "card", "kfd_id", "kernel"}
         assert all(v > 0 for v in values)
 
     total = sum(v[-1] for v in metrics[METRIC_KERNEL_DISPATCH_COUNT].values())
