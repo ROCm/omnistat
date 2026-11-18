@@ -3,8 +3,8 @@ name: Release Python Wheel (v2)
 on:
   workflow_dispatch:
     inputs:
-      tag:
-        description: 'Release tag to build (e.g. v1.2.3)'
+      ref:
+        description: 'Branch or tag to build, e.g. dev or v1.2.3 (a SHA also works)'
         type: string
         required: true
       deploy:
@@ -35,7 +35,7 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-          ref: ${{ inputs.tag }}
+          ref: ${{ inputs.ref }}
 
       - name: Set up Python
         uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
@@ -163,35 +163,36 @@ jobs:
           role-to-assume: ${{ steps.env.outputs.role_arn }}
           aws-region: ${{ secrets.AWS_REGION }}
 
-      - name: Check if release artifacts already exist in S3
-        id: check
-        env:
-          TAG: ${{ inputs.tag }}
-          S3_BUCKET: ${{ steps.env.outputs.s3_bucket }}
-        run: |
-          VERSION="${TAG#v}"
-          wheel_exists() {
-            aws s3 ls "s3://${S3_BUCKET}/$1" --no-paginate 2>/dev/null | grep -qE "$2"
-          }
-          if wheel_exists "${S3_PATH}" "omnistat-${VERSION}-.*\.whl$"; then
-            echo "omnistat wheel already exists for version ${VERSION} — skipping upload."
-            echo "skip_omnistat=true" >> $GITHUB_OUTPUT
-          else
-            echo "skip_omnistat=false" >> $GITHUB_OUTPUT
-          fi
-          if wheel_exists "${S3_PATH_TESTS}" "omnistat_tests-${VERSION}-.*\.whl$"; then
-            echo "omnistat-tests wheel already exists for version ${VERSION} — skipping upload."
-            echo "skip_tests=true" >> $GITHUB_OUTPUT
-          else
-            echo "skip_tests=false" >> $GITHUB_OUTPUT
-          fi
-
       - name: Download wheels
-        if: ${{ steps.check.outputs.skip_omnistat == 'false' || steps.check.outputs.skip_tests == 'false' }}
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: wheels
           path: dist/
+
+      - name: Check if release artifacts already exist in S3
+        id: check
+        env:
+          S3_BUCKET: ${{ steps.env.outputs.s3_bucket }}
+        run: |
+          shopt -s nullglob
+          # Version comes from setuptools-git-versioning at build time, so match the built filename.
+          check_wheel() {
+            local files=(dist/$1) name
+            if [[ ${#files[@]} -ne 1 ]]; then
+              echo "Expected exactly one wheel matching $1, found ${#files[@]}" >&2
+              exit 1
+            fi
+            name=$(basename "${files[0]}")
+            if aws s3 ls "s3://${S3_BUCKET}/${2}${name}" --no-paginate >/dev/null 2>&1; then
+              echo "${name} already exists in S3 — skipping upload."
+              echo "$3=true" >> $GITHUB_OUTPUT
+            else
+              echo "${name} not present in S3 — will upload."
+              echo "$3=false" >> $GITHUB_OUTPUT
+            fi
+          }
+          check_wheel 'omnistat-*.whl'       "${S3_PATH}"       skip_omnistat
+          check_wheel 'omnistat_tests-*.whl' "${S3_PATH_TESTS}" skip_tests
 
       - name: Upload omnistat wheel to S3
         if: ${{ steps.check.outputs.skip_omnistat == 'false' }}
