@@ -5,7 +5,7 @@ keywords: Omnistat, ROCm, release notes, AMD
 
 # ROCm Omnistat 1.16.0 release notes
 
-These release notes describe notable changes since the previous ROCm Omnistat release.
+These release notes describe notable changes since the previous ROCm Omnistat release. See the change history for earlier versions of ROCm Omnistat in [CHANGES](https://github.com/ROCm/omnistat/blob/dev/CHANGES).   
 
 ## Release highlights
 
@@ -36,6 +36,3 @@ reading, and adds site-specific documentation and runtime configuration for the 
 * Fixed non-functional documentation search field with the ROCm documentation theme.
 * Capped `reportlab` on Python 3.9 to avoid an import failure introduced by the 5.1
   release.
-
-# Earlier versions
-See the change history for earlier versions of ROCm Omnistat in [CHANGES](https://github.com/ROCm/omnistat/blob/dev/CHANGES).   
