@@ -5,7 +5,7 @@ keywords: Omnistat, ROCm, release notes, AMD
 
 # ROCm Omnistat 1.16.0 release notes
 
-These release notes describe notable changes since the previous ROCm Omnistat release. For earlier versions of ROCm Omnistat, see [change hisotry](https://github.com/ROCm/omnistat/blob/dev/CHANGES).   
+These release notes describe notable changes since the previous ROCm Omnistat release. For earlier versions of ROCm Omnistat, see [change history](https://github.com/ROCm/omnistat/blob/dev/CHANGES).   
 
 ## Release highlights
 
