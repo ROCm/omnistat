@@ -36,3 +36,6 @@ reading, and adds site-specific documentation and runtime configuration for the 
 * Fixed non-functional documentation search field with the ROCm documentation theme.
 * Capped `reportlab` on Python 3.9 to avoid an import failure introduced by the 5.1
   release.
+
+# Earlier versions
+See the change history for earlier versions of ROCm Omnistat in [CHANGES](https://github.com/ROCm/omnistat/blob/dev/CHANGES).   
