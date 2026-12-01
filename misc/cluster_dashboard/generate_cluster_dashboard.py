@@ -373,7 +373,7 @@ def rack_els(
     rack_top: int,
     max_u_global: int,
     rack_idx: int,
-    omnistat_port: int = 8001,
+    omnistat_port: int,
     show_values: bool = True,
     metric_label: str = "",
 ) -> list:
