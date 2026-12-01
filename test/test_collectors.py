@@ -172,8 +172,8 @@ COLLECTOR_CONFIGS = [
         "marks": [pytest.mark.rocmsmi],
     },
     {
-        "collectors": ["amd_smi"],
-        "metrics": supported(SMI_METRICS + ENERGY_AMDSMI_METRICS),
+        "collectors": ["amd_smi", "power_cap"],
+        "metrics": supported(SMI_METRICS + ENERGY_AMDSMI_METRICS + POWER_CAP_METRICS),
     },
     {
         "collectors": ["rocm_smi", "ras_ecc"],
