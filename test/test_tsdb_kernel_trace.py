@@ -156,18 +156,19 @@ class TestKernelTrace:
     def test_late_delivery_within_the_window_is_counted(self):
         """Records are held for the window, so a slow tracer flush still lands.
 
-        The window exists to cover the tracer's flush interval plus its HTTP
-        timeout, so delivery several seconds after the bin ended is normal.
+        Delivery is fixed at the tracer's flush interval plus HTTP timeout
+        (10s + 2s), so a shorter window fails. Needs two intervals: only a
+        bin closed by an earlier poll can reject the record.
         """
-        trace = KernelGenerator(duration_s=1, interval_s=1.0)
-        trace.add_dispatch(0, "kernel_a", 0, 1)
+        trace = KernelGenerator(duration_s=2, interval_s=1.0)
+        trace.add_dispatch(0, "kernel_a", 999_000_000, 1_000_000)  # ends in interval 1
 
         run_kernel_trace_pipeline(trace, deliver_ms=12_000)
 
         labels = trace.query_labels(0, "kernel_a")
-        timestamp = trace.bin_timestamp_ms(interval_index=0)
+        timestamp = trace.bin_timestamp_ms(interval_index=1)
         assert query_at(METRIC_COUNT, labels, timestamp) == 1
-        assert query_at(METRIC_DURATION, labels, timestamp) == 1
+        assert query_at(METRIC_DURATION, labels, timestamp) == 1_000_000
         assert query_at(METRIC_LATE, trace.label_defaults, timestamp) == 0
 
     def test_delivery_past_the_window_is_rejected_as_late(self):
