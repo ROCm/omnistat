@@ -50,12 +50,22 @@ METRIC_DURATION = "omnistat_kernel_total_duration_ns"
 METRIC_LATE = "omnistat_kernel_late_records"
 
 
-def run_kernel_trace_pipeline(trace, advance_ms=None, deliver_ms=0):
+def make_collector(trace):
+    """Create a KernelTrace collector for the trace's interval and start time.
+
+    Both clocks are aligned at the trace's base bin so that offset_ns is 0.
+    """
+    init_time_ns = trace.base_bin_ms * 1_000_000
+    with patch("time.time_ns", return_value=init_time_ns), patch("time.clock_gettime_ns", return_value=init_time_ns):
+        return KernelTrace(configparser.ConfigParser(), Mock(), trace.interval_ms / 1000.0)
+
+
+def run_kernel_trace_pipeline(trace, advance_ms=None, deliver_ms=0, collector=None):
     """Simulate a complete kernel-trace collection cycle and push results.
 
-    Creates a KernelTrace collector, feeds it every batch of dispatch records
-    from the trace, processes each batch at the correct simulated time, then
-    formats remaining bins and pushes to VictoriaMetrics.
+    Feeds a KernelTrace collector every batch of dispatch records from the
+    trace, processes each batch at the correct simulated time, then formats
+    remaining bins and pushes to VictoriaMetrics.
 
     Args:
         trace: A KernelGenerator with dispatches already added.
@@ -66,13 +76,11 @@ def run_kernel_trace_pipeline(trace, advance_ms=None, deliver_ms=0):
         deliver_ms: Milliseconds after a bin ends to deliver that bin's
                     records. Must stay under the hold window; past it the
                     collector correctly rejects them as late.
+        collector: A collector from make_collector(trace), for tests that
+                   need its settings before running. Created if omitted.
     """
-    interval_s = trace.interval_ms / 1000.0
-    init_time_ns = trace.base_bin_ms * 1_000_000
-
-    # Initialize the collector with offset_ns=0 by aligning both clocks.
-    with patch("time.time_ns", return_value=init_time_ns), patch("time.clock_gettime_ns", return_value=init_time_ns):
-        collector = KernelTrace(configparser.ConfigParser(), Mock(), interval_s)
+    if collector is None:
+        collector = make_collector(trace)
 
     if advance_ms is None:
         advance_ms = collector._window_ms + 1000
@@ -177,7 +185,10 @@ class TestKernelTrace:
         trace = KernelGenerator(duration_s=2, interval_s=1.0)
         trace.add_dispatch(0, "kernel_a", 999_000_000, 1_000_000)  # ends in interval 1
 
-        run_kernel_trace_pipeline(trace, deliver_ms=16_000)
+        # Keep delivery clear of the window's edge (2x interval).
+        collector = make_collector(trace)
+        deliver_ms = collector._window_ms + 2 * trace.interval_ms
+        run_kernel_trace_pipeline(trace, deliver_ms=deliver_ms, collector=collector)
 
         labels = trace.query_labels(0, "kernel_a")
         timestamp = trace.bin_timestamp_ms(interval_index=1)
