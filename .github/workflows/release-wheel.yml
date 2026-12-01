@@ -211,3 +211,12 @@ jobs:
           aws s3 cp dist/ "s3://${S3_BUCKET}/${S3_PATH_TESTS}" \
             --recursive --exclude "*" --include "omnistat_tests-*.whl" \
             --no-progress
+
+      - name: Debug - list uploaded prefixes
+        env:
+          S3_BUCKET: ${{ steps.env.outputs.s3_bucket }}
+        run: |
+          for p in "${S3_PATH}" "${S3_PATH_TESTS}"; do
+            echo "== ${p}"
+            aws s3 ls "s3://${S3_BUCKET}/${p}" --no-paginate || echo "   (no objects)"
+          done
