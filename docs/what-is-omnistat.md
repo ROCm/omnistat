@@ -39,8 +39,10 @@ To enable scalable collection of these metrics, Omnistat provides a python-based
 
 Omnistat supports two deployment modes, depending on whether the user has administrative rights:
 
-1. __System mode__ provides system-wide monitoring and requires administrative rights. It is typically used to monitor all GPU hosts within a given cluster in a 24x7 mode of operation. Use this mode to support system-wide telemetry collection for all user workloads and, optionally, to provide job-level insights for systems running the [SLURM](https://slurm.schedmd.com), [Flux](https://flux-framework.org), or [PBS](https://altair.com/pbs-professional) workload managers.
-2. __User mode__ provides user-specific monitoring and doesn't require administrative rights. It can be run entirely within a user space. It is typically used by end users on production clusters to collect telemetry data for a single job allocation managed by a resource manager. Frequently, such monitoring is performed entirely within a command-line `ssh` environment but Omnistat includes support for downloading data for visualization with a dockerized Grafana environment. Alternatively, standalone query utilities can be used to summarize collected metrics at the conclusion of a job. Resource managers supported by the Omnistat user mode include [SLURM](https://github.com/SchedMD/slurm), [Flux](https://flux-framework.org), and [PBS](https://altair.com/pbs-professional).
+1. __System mode__ provides system-wide monitoring and requires administrative rights. It is typically used to monitor all GPU hosts within a given cluster in a 24x7 mode of operation. Use this mode to support system-wide telemetry collection for all user workloads and, optionally, to provide job-level insights.
+2. __User mode__ provides user-specific monitoring and doesn't require administrative rights. It can be run entirely within user space. It is typically used by end users on production clusters to collect telemetry data for a single job allocation managed by a resource manager and to provide job-level application insights. Frequently, such monitoring is performed entirely within a command-line `ssh` environment but Omnistat includes support for downloading data for visualization with a dockerized Grafana environment. Alternatively, standalone query utilities can be used to summarize collected metrics at the conclusion of a job.
+
+Both modes support multiple resource managers for job-level integration, including [SLURM](https://slurm.schedmd.com), [Flux](https://flux-framework.org), and [PBS](https://altair.com/pbs-professional).
 
 The following diagrams show the data collector layout and lifecycle for each mode.
 
@@ -109,7 +111,7 @@ System administrators wishing to deploy Omnistat in system mode for a system-wid
 
 ## Resource manager integration
 
-Omnistat can be _optionally_ configured to map telemetry tracking to specific job IDs when using the popular [SLURM](https://github.com/SchedMD/slurm) resource manager or the new [Flux](https://flux-framework.org) framework. This works by enabling a Prometheus info metric that tracks node-level job assignments and exposes the following metadata:
+Omnistat can be _optionally_ configured to map telemetry tracking to specific job IDs when using the [SLURM](https://github.com/SchedMD/slurm), [Flux](https://flux-framework.org), or [PBS](https://altair.com/pbs-professional) resource managers. This works by enabling a Prometheus info metric that tracks node-level job assignments and exposes the following metadata:
 
 * job id
 * username
