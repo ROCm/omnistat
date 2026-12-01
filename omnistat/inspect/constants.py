@@ -67,6 +67,17 @@ KERNEL_COUNT_METRIC = "omnistat_kernel_dispatch_count"
 # Records the collector could not place in a retained time bin.
 KERNEL_LATE_METRICS = ("omnistat_kernel_late_records", "omnistat_kernel_dropped_dispatches")
 
+# RCCL tracing metric names (``enable_rccl_trace``). Like the kernel-trace
+# metrics these are optional-collector counters with no ``Metric`` row in
+# GAUGE_LIST / COUNTER_LIST.
+RCCL_COLLECTIVE_COUNT_METRIC = "omnistat_rccl_collective_count"
+RCCL_COLLECTIVE_BYTES_METRIC = "omnistat_rccl_collective_total_bytes"
+RCCL_COMM_CREATED_METRIC = "omnistat_rccl_comm_created_count"
+RCCL_COMM_INIT_DURATION_METRIC = "omnistat_rccl_comm_init_total_duration_ns"
+
+# Records the collector could not place in a retained time bin.
+RCCL_LATE_METRIC = "omnistat_rccl_late_records"
+
 
 class Metric(NamedTuple):
     """One gauge or counter metric tracked by the report.
