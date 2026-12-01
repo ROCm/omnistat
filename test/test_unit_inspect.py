@@ -896,6 +896,31 @@ def job_ds(tmp_path):
     return ds
 
 
+@pytest.fixture
+def kernel_ds(tmp_path, job_ds):
+    """job_ds's CSV set plus kernel-trace metrics for one kernel on two GCDs.
+
+    card0 runs 10 dispatches in 1000 ns (100 ns/dispatch), card1 the same 10 in
+    3000 ns (300 ns/dispatch), so mean dispatch duration diverges per GCD while
+    the single node collapses to one key and is gated out.
+    """
+    labels = {"instance": "node1", "kernel": "gemm"}
+    _write_csv(
+        tmp_path / "kernel_trace.csv",
+        [
+            {"metric": "omnistat_kernel_total_duration_ns", "card": "0", **labels},
+            {"metric": "omnistat_kernel_total_duration_ns", "card": "1", **labels},
+            {"metric": "omnistat_kernel_dispatch_count", "card": "0", **labels},
+            {"metric": "omnistat_kernel_dispatch_count", "card": "1", **labels},
+        ],
+        [0, 230],
+        [[0.0, 1000.0], [0.0, 3000.0], [0.0, 10.0], [0.0, 10.0]],
+    )
+    ds = CsvDataSource(str(tmp_path))
+    assert ds.discover_job("job1") is True
+    return ds
+
+
 # ---------------------------------------------------------------------------
 # core.py — lifecycle, Module base, context adapters, Job factories
 # ---------------------------------------------------------------------------
@@ -1047,9 +1072,9 @@ class TestInfo:
 
 class TestJobStats:
     def test_build_shape(self, job_ds):
-        """Stats.build emits the five top-level report sections."""
+        """Stats.build emits the six top-level report sections."""
         out = Stats(job_ds).build()
-        assert set(out) == {"gauges", "counters", "hardware_counters", "kernels", "variance"}
+        assert set(out) == {"gauges", "counters", "hardware_counters", "kernels", "rccl", "variance"}
 
     def test_gauges_and_counters(self, job_ds):
         """Utilization/temperature appear as gauges; energy as a summed counter."""
@@ -1079,6 +1104,41 @@ class TestJobStats:
         """With no kernel-trace metric, the kernels section is None."""
         assert Stats(job_ds).build()["kernels"] is None
 
+    def test_kernels_rollup(self, kernel_ds):
+        """Totals and per-kernel means, summed across both GCDs."""
+        kernels = Stats(kernel_ds).build()["kernels"]
+        assert kernels["num_kernels"] == 1
+        assert kernels["total_dispatches"] == 20
+        assert kernels["total_duration_ns"] == 4000.0
+        assert kernels["top"] == [
+            {"kernel": "gemm", "total_duration_ns": 4000.0, "dispatches": 20, "mean_duration_ns": 200.0}
+        ]
+
+    def test_kernel_variance_axes(self, kernel_ds):
+        """Mean dispatch duration is a ratio of sums, gated per axis.
+
+        Covers _append_spatial_axes on the ratio path: by_gpu and by_gpu_id
+        diverge (100 vs 300 ns/dispatch), while the single node collapses to
+        one key with zero CV and is dropped.
+        """
+        variance = Stats(kernel_ds).build()["kernels"]["variance"]
+        assert variance["metric"] == "mean_dispatch_duration_ns"
+        assert variance["by_node"] == []
+
+        gpu = next(e for e in variance["by_gpu"] if e["kernel"] == "gemm")
+        assert gpu["reduction"] == "ratio"
+        assert gpu["unit"] == "ns"
+        assert gpu["min"] == {"value": 100.0, "instance": "node1", "card": "0"}
+        assert gpu["max"] == {"value": 300.0, "instance": "node1", "card": "1"}
+
+        slot = next(e for e in variance["by_gpu_id"] if e["kernel"] == "gemm")
+        assert slot["min"] == {"value": 100.0, "card": "0"}
+        assert slot["max"] == {"value": 300.0, "card": "1"}
+
+    def test_rccl_absent(self, job_ds):
+        """With no RCCL-trace metrics, the rccl section is None."""
+        assert Stats(job_ds).build()["rccl"] is None
+
     def test_extreme_single_and_tuple(self, job_ds):
         """_extreme labels the value with one field, or zips a key tuple."""
         s = Stats(job_ds)
@@ -1098,6 +1158,146 @@ class TestJobStats:
         assert entry["n"] == 2
         assert entry["min"]["instance"] == "n1"
         assert entry["max"]["instance"] == "n2"
+
+
+class _RcclSource(_StubSource):
+    """Serves canned ``counter_increase`` deltas, keyed by metric name.
+
+    ``_rccl()`` reads RCCL data only through ``counter_increase``, so tests can
+    hand it per-key deltas directly instead of going through a backend.
+    """
+
+    def __init__(self, per_metric):
+        super().__init__()
+        self._per_metric = per_metric
+
+    def counter_increase(self, metric, key_labels, literal_filters=None, regex_filters=None):
+        return {key: (delta, 230.0, True) for key, delta in self._per_metric.get(metric, {}).items()}
+
+
+def _rccl(per_metric):
+    return Stats(_RcclSource(per_metric))._rccl()
+
+
+# One node, two GCDs. card1 makes half the AllReduce calls of card0 and waits
+# 5x as long in communicator init; dtype99 is a datatype the collector could
+# not size, so it carries calls but no bytes.
+_RCCL = {
+    "omnistat_rccl_collective_count": {
+        ("node1", "0", "AllReduce", "bfloat16", "16M", "8"): 1000.0,
+        ("node1", "1", "AllReduce", "bfloat16", "16M", "8"): 500.0,
+        ("node1", "0", "Send", "float32", "4K", "unknown"): 40.0,
+        ("node1", "0", "AllGather", "dtype99", "4K", "8"): 10.0,
+    },
+    "omnistat_rccl_collective_total_bytes": {
+        ("node1", "0", "AllReduce", "bfloat16", "16M", "8"): 16e9,
+        ("node1", "1", "AllReduce", "bfloat16", "16M", "8"): 8e9,
+        ("node1", "0", "Send", "float32", "4K", "unknown"): 160e3,
+        ("node1", "0", "AllGather", "dtype99", "4K", "8"): 0.0,
+    },
+    "omnistat_rccl_comm_created_count": {
+        ("node1", "0", "8"): 2.0,
+        ("node1", "1", "8"): 2.0,
+        ("node1", "0", "unknown"): 1.0,
+    },
+    "omnistat_rccl_comm_init_total_duration_ns": {("node1", "0"): 1e9, ("node1", "1"): 5e9},
+    "omnistat_rccl_late_records": {("node1",): 3.0},
+}
+
+
+class TestStatsRccl:
+    def test_totals(self):
+        out = _rccl(_RCCL)
+        assert out["total_calls"] == 1550
+        assert out["total_logical_bytes"] == 24_000_160_000
+        assert out["late_records"] == 3
+        assert out["num_gpus_reporting"] == 2
+
+    def test_collectives(self):
+        """Sorted by logical bytes, each carrying its communicator sizes."""
+        rows = _rccl(_RCCL)["collectives"]
+        assert [r["collective"] for r in rows] == ["AllReduce", "Send", "AllGather"]
+        assert rows[0] == {
+            "collective": "AllReduce",
+            "calls": 1500,
+            "total_logical_bytes": 24_000_000_000,
+            "mean_logical_bytes": 16_000_000.0,
+            "comm_sizes": ["8"],
+        }
+
+    def test_size_buckets_ordered_by_size(self):
+        """Ordered by the size a label names: as text, "16M" sorts before "4K"."""
+        assert _rccl(_RCCL)["by_size_bucket"] == [
+            {"size_bucket": "4K", "calls": 50, "total_logical_bytes": 160_000},
+            {"size_bucket": "16M", "calls": 1500, "total_logical_bytes": 24_000_000_000},
+        ]
+        rows = Stats._rccl_size_buckets({label: [0.0, 0.0] for label in ("inf", "1G", "64K", "4K")})
+        assert [r["size_bucket"] for r in rows] == ["4K", "64K", "1G", "inf"]
+
+    def test_datatypes(self):
+        rows = _rccl(_RCCL)["by_datatype"]
+        assert {r["datatype"]: (r["calls"], r["total_logical_bytes"]) for r in rows} == {
+            "bfloat16": (1500, 24_000_000_000),
+            "float32": (40, 160_000),
+            "dtype99": (10, 0),
+        }
+
+    def test_communicators(self):
+        """Grouped by rank count, numeric first and "unknown" last."""
+        comms = _rccl(_RCCL)["communicators"]
+        assert comms == {
+            "created": 5,
+            "by_nranks": [{"nranks": "8", "created": 4}, {"nranks": "unknown", "created": 1}],
+            "init_total_duration_ns": 6e9,
+            "mean_init_duration_ns": 1.2e9,
+        }
+
+    def test_variance_by_gpu(self):
+        """Per-GPU call imbalance and init wait both surface, CV-gated."""
+        variance = _rccl(_RCCL)["variance"]
+        assert variance["metric"] == "rccl"
+        by_gpu = {(e["name"], e.get("collective")): e for e in variance["by_gpu"]}
+        # Send and AllGather ran on one GCD only, so they have no spread.
+        assert set(by_gpu) == {("collective_calls", "AllReduce"), ("comm_init_total_duration_ns", None)}
+
+        calls = by_gpu[("collective_calls", "AllReduce")]
+        assert (calls["min"]["card"], calls["min"]["value"]) == ("1", 500.0)
+        assert (calls["max"]["card"], calls["max"]["value"]) == ("0", 1000.0)
+
+        init = by_gpu[("comm_init_total_duration_ns", None)]
+        assert init["label"] == "Communicator init wait"
+        assert (init["min"]["value"], init["max"]["value"]) == (1e9, 5e9)
+
+        # Call counts get all three views; init wait is compared per GCD only.
+        coarse = variance["by_node"] + variance["by_gpu_id"]
+        assert any(e["name"] == "collective_calls" for e in coarse)
+        assert all(e["name"] != "comm_init_total_duration_ns" for e in coarse)
+
+    def test_init_only_job_still_reports(self):
+        """Communicators created but no collective made: still reported."""
+        out = _rccl(
+            {
+                "omnistat_rccl_comm_created_count": {("node1", "0", "8"): 1.0},
+                "omnistat_rccl_comm_init_total_duration_ns": {("node1", "0"): 1e9},
+            }
+        )
+        assert out["total_calls"] == 0
+        assert out["collectives"] == []
+        assert out["communicators"]["created"] == 1
+        assert out["num_gpus_reporting"] == 1
+
+    def test_mean_init_unknown_without_creations(self):
+        """Init time with no creation count gives an unknown mean, not zero."""
+        comms = Stats._rccl_communicators({}, {("n1", "0"): (5e9, 10.0, True)})
+        assert (comms["created"], comms["mean_init_duration_ns"]) == (0, None)
+        assert comms["init_total_duration_ns"] == 5e9
+
+    def test_zero_delta_nranks_rows_dropped(self):
+        comms = Stats._rccl_communicators(
+            {("n1", "0", "8"): (0.0, 10.0, True), ("n1", "0", "2"): (3.0, 10.0, True)},
+            {},
+        )
+        assert comms["by_nranks"] == [{"nranks": "2", "created": 3}]
 
 
 # ---------------------------------------------------------------------------
