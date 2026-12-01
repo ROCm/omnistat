@@ -325,7 +325,7 @@ application's own output. A value other than `stderr` or `stdout` is treated as
 a path prefix, with `.<hostname>.<pid>` appended so that the ranks sharing a
 node each write their own file.
 
-Omnistat retains roughly the last 15 seconds of time bins. A record whose
+Omnistat retains roughly the last 20 seconds of time bins. A record whose
 timestamp falls outside that window, either older than the oldest retained bin
 or later than the newest, is counted in `omnistat_kernel_late_records` or
 `omnistat_rccl_late_records` rather than recorded. Timestamps that land in the
