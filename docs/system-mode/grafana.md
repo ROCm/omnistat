@@ -149,7 +149,7 @@ The top-level fields are:
 | :--- | :--- |
 | `cluster_id` | Short identifier used in the dashboard title and UID |
 | `display_name` | Human-readable name shown in the dashboard header |
-| `omnistat_port` | Omnistat exporter port (default: 8000) |
+| `omnistat_port` | Port of the Omnistat exporter on each compute node. Must match the port in your Prometheus scrape targets (default: 8001). |
 | `grafana_url` | Base URL of the Grafana instance (for example, `https://grafana.mycluster.org`) |
 | `node_dashboard_path` | URL path to a per-node dashboard; `{instance}` is replaced at render time |
 | `metrics` | List of Prometheus metrics to visualize, each with `name`, `label`, `unit`, `min`, `max`, `color`, and `show_values` |
