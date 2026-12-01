@@ -12,7 +12,7 @@
 
 cluster_id:    example
 display_name:  "Example Cluster"
-omnistat_port: 8000
+omnistat_port: 8001
 
 # Base URL of your local Grafana instance
 grafana_url: "https://grafana.mycluster.org"

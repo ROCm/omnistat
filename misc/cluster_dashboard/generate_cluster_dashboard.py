@@ -373,7 +373,7 @@ def rack_els(
     rack_top: int,
     max_u_global: int,
     rack_idx: int,
-    omnistat_port: int = 8000,
+    omnistat_port: int = 8001,
     show_values: bool = True,
     metric_label: str = "",
 ) -> list:
@@ -544,7 +544,7 @@ def build_dashboard(cluster: dict) -> dict:
     """Grafana 13 native tab-per-metric dashboard."""
     cluster_id = cluster.get("cluster_id", "cluster")
     display_name = cluster.get("display_name", cluster_id)
-    omnistat_port = cluster.get("omnistat_port", 8000)
+    omnistat_port = cluster.get("omnistat_port", 8001)
     racks = cluster.get("racks", [])
     metrics = cluster.get(
         "metrics",
