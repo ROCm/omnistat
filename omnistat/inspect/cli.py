@@ -91,6 +91,9 @@ def _fail(payload: dict, code: int = 2) -> None:
 
 def _parse_ts(value: str) -> datetime:
     """Parse an ISO-8601 timestamp; assume UTC when no tz is given."""
+    # datetime.fromisoformat() accepts a trailing "Z" only from Python 3.11.
+    if value[-1:] in ("Z", "z"):
+        value = value[:-1] + "+00:00"
     dt = datetime.fromisoformat(value)
     if dt.tzinfo is None:
         dt = dt.replace(tzinfo=timezone.utc)
