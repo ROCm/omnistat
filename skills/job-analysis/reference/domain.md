@@ -6,8 +6,6 @@ Interpretation guidance for the parts of the `omnistat-inspect` output that need
 
 ## RAS Error Interpretation
 
-> **Keep in sync:** the general thresholds below (uncorrectable > 0 → critical; correctable Δ > 1000 → warning) are duplicated in the job-report skill's "Deriving health severity" table. Update both together.
-
 RAS (Reliability, Availability, Serviceability) error counters are **cumulative** -- they increase monotonically during GPU operation. To determine errors during a job, compare the start and end values (delta).
 
 **General thresholds:**
@@ -50,11 +48,11 @@ The set of counters varies by job configuration (e.g., one job may have F32 VALU
 
 The `stats` figures above are **whole-job scalars**. For the same metrics **over
 time** — FLOPS, HBM read/write bandwidth, and L1/L2 cache hit rate as time series —
-the architecture profile (`gpus/`) provides ready-to-run PromQL you paste into the
+the architecture profile (this skill's `gpus/` directory) provides ready-to-run PromQL you paste into the
 `query` subcommand (TSDB-only). Raw single-counter series (no rate) are available on
 both backends via `timeseries --metric omnistat_hardware_counter --label name=<COUNTER>`.
 
-Consult the GPU architecture profile (`gpus/`) for platform-specific counter names, FLOPS formulas, per-GCD peaks, and bandwidth interpretation.
+Consult the GPU architecture profile (this skill's `gpus/` directory) for platform-specific counter names, FLOPS formulas, per-GCD peaks, and bandwidth interpretation.
 
 ## RCCL Communication
 
