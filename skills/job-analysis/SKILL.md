@@ -43,7 +43,7 @@ For anything not covered by a subcommand, drop to raw PromQL via `query` (TSDB) 
 Every `omnistat-inspect job JOBID` invocation resolves the job's time window in one of two ways:
 
 - **Discovery (default):** omits `--start`/`--end`; the tool scans the database (on a TSDB, the last 365 days) to discover the job's time range and topology; for an older job, use a direct window. Add `--cache-dir DIR` to persist the discovery snapshot and per-section results so repeat calls are cheap (no re-scan, no re-query).
-- **Direct window:** pass both `--start ISO8601` and `--end ISO8601` (optionally `--interval SECONDS`) to skip discovery entirely and analyze an exact window — useful for zooming into a single phase or iteration you found earlier. Write timestamps with an explicit offset (`+00:00`); a trailing `Z` needs Python 3.11+. Use a separate `--cache-dir` (or none) for each window: cached results are stored per job, not per window, so a reused cache returns the results of whichever window ran first.
+- **Direct window:** pass both `--start ISO8601` and `--end ISO8601` (optionally `--interval SECONDS`) to skip discovery entirely and analyze an exact window — useful for zooming into a single phase or iteration you found earlier.
 
 ```bash
 # Discovery + cache (cheap repeat calls)
@@ -82,7 +82,7 @@ full resolution unless sampling is sub-second, where `query --step` is needed. N
 - For a deliberately coarser step on a single `query` (e.g. an overview of a
   long job), pass `--step SECONDS` directly; it overrides the default for that
   call only. (`timeseries` has no `--step`; control its resolution with
-  `--interval` and a fresh `--cache-dir`.)
+  `--interval`.)
 
 ## Prerequisites
 
@@ -168,7 +168,7 @@ omnistat-inspect --tsdb-url $TSDB_URL --cache-dir $SCRATCH/cache job JOBID repor
 omnistat-inspect --tsdb-url $TSDB_URL db info
 ```
 
-The `report` JSON has top-level keys `overview`, `stats`, and `health`. Everything the "Data Collection and Hardware Health Validation" and "Statistical Analysis" sections need is already in this one document — you only issue additional `stats` / `health` / `info` calls to **drill down** (finer grouping), **re-run at a different `--interval`** (with a fresh `--cache-dir`; a reused cache returns the earlier results), or when you deliberately **skipped** the baseline report. `job info` on its own returns just the overview subset if you ever need it in isolation.
+The `report` JSON has top-level keys `overview`, `stats`, and `health`. Everything the "Data Collection and Hardware Health Validation" and "Statistical Analysis" sections need is already in this one document — you only issue additional `stats` / `health` / `info` calls to **drill down** (finer grouping), **re-run at a different `--interval`**, or when you deliberately **skipped** the baseline report. `job info` on its own returns just the overview subset if you ever need it in isolation.
 
 Key information to extract:
 - **Runtime**: How long did the job run?
@@ -204,7 +204,7 @@ Step resolution significantly affects observed statistics. Coarse steps (e.g., 6
 
 #### Step Selection
 
-On a TSDB, most query steps derive from the sampling interval — the discovered one, or the value of `--interval`, a flag on the `job` group placed *before* the subcommand (`job JOBID --interval N stats`). `--interval` only takes effect with a fresh `--cache-dir` (or none): a reused cache keeps the earlier interval and returns the earlier results. In CSV mode the step does not select samples; every exported sample is read (see CSV Mode).
+On a TSDB, most query steps derive from the sampling interval — the discovered one, or the value of `--interval`, a flag on the `job` group placed *before* the subcommand (`job JOBID --interval N stats`). In CSV mode the step does not select samples; every exported sample is read (see CSV Mode).
 
 | Used by | Step |
 |---|---|
@@ -214,7 +214,7 @@ On a TSDB, most query steps derive from the sampling interval — the discovered
 | `health` thermal and push indicators | sampling interval, at least 5 s (15 s for jobs over 1 h, 60 s over 6 h) |
 | `stats.kernels`, RAS checks, annotations, FOM | 60 s; 300 s for jobs over 10 min; 3600 s over 1 h |
 
-Queries that step at the sampling interval — `stats`, `timeseries`, `query` and `health` data collection — can exceed VictoriaMetrics' 90,000-points-per-series limit on a job longer than 90,000 steps (25 h at 1 s sampling). `stats`, `timeseries` and `query` then fail, while `health` reports zero reporting nodes. Rerun with a coarser `--interval` and a fresh `--cache-dir`.
+Queries that step at the sampling interval — `stats`, `timeseries`, `query` and `health` data collection — can exceed VictoriaMetrics' 90,000-points-per-series limit on a job longer than 90,000 steps (25 h at 1 s sampling). `stats`, `timeseries` and `query` then fail, while `health` reports zero reporting nodes. Rerun with a coarser `--interval`.
 
 **On a TSDB, the step is coarser than the data** when sampling is sub-second, in the health indicators, and always in the kernel, RAS, annotation and FOM sections. When that affects a finding, state the resolution gap in the report, especially for peaks and percentiles.
 
@@ -222,7 +222,7 @@ Queries that step at the sampling interval — `stats`, `timeseries`, `query` an
 
 ### Data Collection and Hardware Health Validation
 
-Before analyzing performance, verify that data collection was complete and reliable, and check for hardware issues. **This data is already in the baseline report's `health` block — read it from there; do not re-fetch.** Only run `health` standalone if you skipped the baseline report or need it at a different `--interval` (with a fresh `--cache-dir`):
+Before analyzing performance, verify that data collection was complete and reliable, and check for hardware issues. **This data is already in the baseline report's `health` block — read it from there; do not re-fetch.** Only run `health` standalone if you skipped the baseline report or need it at a different `--interval`:
 
 ```bash
 # Standalone health (only if you skipped the baseline report or are refreshing)
@@ -256,7 +256,7 @@ Follow these steps in order. **Do not skip steps or move to iteration analysis u
 
 #### Step 1: Read the baseline stats
 
-The job's `stats` are **already in the baseline report** (`report_JOBID.json` → `stats`): global gauge/counter summaries, hardware counters, kernel and RCCL summaries, and per-node / per-GPU variance, all in one block — no `--category` or `--level` flags exist or are needed. Read them from the baseline; only run `stats` standalone if you skipped the report or need it at a different `--interval` (with a fresh `--cache-dir`):
+The job's `stats` are **already in the baseline report** (`report_JOBID.json` → `stats`): global gauge/counter summaries, hardware counters, kernel and RCCL summaries, and per-node / per-GPU variance, all in one block — no `--category` or `--level` flags exist or are needed. Read them from the baseline; only run `stats` standalone if you skipped the report or need it at a different `--interval`:
 
 ```bash
 # Standalone stats (only if you skipped the baseline report or are refreshing)
@@ -288,7 +288,7 @@ Use `--verbose` to force full per-entity arrays even for large jobs. To raise se
 omnistat-inspect --tsdb-url $TSDB_URL --cache-dir $SCRATCH/cache job JOBID stats --cv-threshold 0.02 --verbose > $SCRATCH/stats_verbose_JOBID.json
 ```
 
-On very long jobs these queries can exceed the TSDB's points-per-series limit (see Step Selection); if one is rejected, rerun with a coarser `--interval` and a fresh `--cache-dir`.
+On very long jobs these queries can exceed the TSDB's points-per-series limit (see Step Selection); if one is rejected, rerun with a coarser `--interval`.
 
 The variance breakdown answers critical questions that the global summary cannot:
 - Is the anomaly systemic (all nodes/GPUs equally affected) or localized?
