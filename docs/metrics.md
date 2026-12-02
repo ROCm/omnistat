@@ -60,6 +60,7 @@ health and performance.
 | `rocm_version_info`               | GPU model and versioning information for GPU driver and Video BIOS (VBIOS). Labels: `driver_ver`, `vbios`, `type`, `serial`. |
 | `rocm_utilization_percentage`     | GPU utilization (%). |
 | `rocm_vram_used_percentage`       | Memory utilization (%). |
+| `rocm_vram_busy_percentage`       | Memory controller activity (%). |
 | `rocm_vram_total_bytes`           | Total GPU memory (bytes). |
 | `rocm_average_socket_power_watts` | Average socket power (W). |
 | `rocm_energy_joules`              | Cumulative energy consumption (J). Data is accumulated since last GPU driver load. |
@@ -218,6 +219,22 @@ It is **not** supported by the ROCm SMI collector (`enable_rocm_smi`).
 | GPU Metric                                    | Description                          |
 | :-------------------------------------------- | :----------------------------------- |
 | `rocm_average_decoder_utilization_percentage` | Decoder utilization averaged across all engines in the GPU (%). |
+
+<hr style="border: 1px solid black;">
+
+## Power cap
+
+The power cap collection mechanism is an optional capability of the ROCm data
+collectors that reports the maximum power limit currently configured for each
+GPU. This is primarily of interest on systems where the cap is adjusted from
+its default value, as it allows measured power draw to be interpreted relative
+to the limit in force.
+
+**Collectors**: `enable_rocm_smi` or `enable_amd_smi`, `enable_power_cap`
+
+| GPU Metric              | Description                          |
+| :---------------------- | :----------------------------------- |
+| `rocm_power_cap_watts`  | Maximum power cap of the device (W). |
 
 <hr style="border: 1px solid black;">
 
