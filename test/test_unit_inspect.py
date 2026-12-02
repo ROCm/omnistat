@@ -989,6 +989,28 @@ class TestCore:
         assert first == second == {"x": 3, "calls": 1}
         assert m.calls == 1
 
+    def test_module_cache_keyed_on_window_and_interval(self, job_ds, tmp_path):
+        """A cached result is rebuilt when the window or the interval changes."""
+        m = _CountingModule(job_ds, JsonStore(str(tmp_path)))
+        m.calls = 0
+        m.get()
+        job_ds.end_time = _utc(0, 1, 0)
+        m.get()
+        job_ds.sampling_interval = 30.0
+        m.get()
+        assert m.calls == 3
+
+    def test_explicit_interval_wins_and_is_not_saved(self, tmp_path):
+        """--interval beats a cached snapshot's interval and is never saved into one."""
+        src = _stub(3600, sampling_interval=60.0)
+        src.bind_context(JobContext("j1", src.start_time, src.end_time, 10.0))
+        assert src.sampling_interval == 60.0
+
+        src.supports_context_cache = True
+        store = JsonStore(str(tmp_path))
+        Job.open(src, "j1", store=store)
+        assert load_context(store, "j1", "stub:u") is None
+
     def test_iter_series_skips_empty(self):
         """_iter_series yields numeric series and skips empty ones."""
         results = [

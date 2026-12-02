@@ -191,7 +191,10 @@ class DataSource(ABC):
         self.jobid = ctx.jobid
         self.start_time = ctx.start_time
         self.end_time = ctx.end_time
-        self.sampling_interval = ctx.sampling_interval
+        # An interval set explicitly (--interval) wins over the one recorded at
+        # discovery.
+        if self.sampling_interval is None:
+            self.sampling_interval = ctx.sampling_interval
 
     def ensure_metadata(self) -> None:
         """Populate descriptive metadata if missing (idempotent, may query)."""
