@@ -61,8 +61,8 @@ Useful flags:
 | Flag | Position | Purpose |
 |------|----------|---------|
 | `--cache-dir DIR` | global (before `job`) | Persist the discovery snapshot and per-module results so repeat calls skip the day-scan and re-computation. |
-| `--start ISO --end ISO` | `job` group (after JOBID) | Provide the job window directly to **skip job discovery** entirely (much fewer queries). Use with `--interval` when the sampling interval is known. Write timestamps with an offset (`+00:00`); a trailing `Z` needs Python 3.11+. |
-| `--interval SECONDS` | `job` group | Override discovered sampling interval. Takes effect only with a fresh `--cache-dir` (or none). |
+| `--start ISO --end ISO` | `job` group (after JOBID) | Provide the job window directly to **skip job discovery** entirely (much fewer queries). Use with `--interval` when the sampling interval is known. |
+| `--interval SECONDS` | `job` group | Override discovered sampling interval. |
 | `--refresh` | `job` group | Force fresh discovery, ignoring any cached snapshot. |
 | `--cv-threshold 0.05` | `report` subcommand | CV value above which a variance drill-down is reported (default 0.05). |
 | `--verbose` | `report` subcommand | Include full per-node / per-GPU arrays under `stats.variance.by_node[*].all` and `stats.variance.by_gpu[*].all`, and expand `stats.kernels.top` from the top 10 to **all** `num_kernels` kernels. |
