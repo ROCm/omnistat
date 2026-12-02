@@ -238,6 +238,27 @@ to the limit in force.
 
 <hr style="border: 1px solid black;">
 
+## Throttling events
+
+The event data collector tracks thermal throttling events reported by the GPU
+driver. Events are gathered asynchronously on a per-GPU basis and the resulting
+metric is a cumulative count that begins at zero each time the Omnistat
+monitor starts.
+
+```{note}
+The event collector reads from the AMD SMI library directly and can be combined
+with either SMI data collector. It does, however, require AMD SMI to be
+available even when `enable_rocm_smi` is in use.
+```
+
+**Collector**: `enable_events`
+
+| GPU Metric              | Description                          |
+| :---------------------- | :----------------------------------- |
+| `rocm_throttle_events`  | Number of throttling events detected. |
+
+<hr style="border: 1px solid black;">
+
 ## Hardware counters
 
 The ROCprofiler data collector provides access to low-level GPU hardware
