@@ -31,8 +31,9 @@ reading, and adds site-specific documentation and runtime configuration for the 
 * Fixed stale extension build paths and lingering references to the removed `query`
   install extra.
 * Adapted collector tests to amd-smi-only hardware environments.
-* Fixed `allowed_ips` substring matching in the standalone collector, along with two
-  latent bugs in the same file.
+* Fixed `allowed_ips` in user mode to support multiple IP addresses.
+* Fixed a `NameError` in the user-mode VictoriaMetrics flush warning and replaced a
+  deprecated `Event.isSet()` call removed in Python 3.13.
 * Fixed non-functional documentation search field with the ROCm documentation theme.
-* Capped `reportlab` on Python 3.9 to avoid an import failure introduced by the 5.1
-  release.
+* Capped the third-party `reportlab` dependency below 5.1 on Python 3.9, as the upstream
+  5.1 release requires Python 3.10.
