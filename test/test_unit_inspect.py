@@ -42,6 +42,7 @@ from omnistat.inspect.backend.base import DataSource, QueryLedger
 from omnistat.inspect.backend.csv import CsvDataSource
 from omnistat.inspect.backend.tsdb import TsdbDataSource, _escape_label_value, _matchers
 from omnistat.inspect.cache import JsonStore
+from omnistat.inspect.cli import _parse_ts
 from omnistat.inspect.constants import VM_MAX_POINTS
 from omnistat.inspect.helpers import auto_step, build_jobs_summary, compute_step
 from omnistat.inspect.job.context import JobContext
@@ -1061,6 +1062,12 @@ class TestCore:
         job = Job.from_context(fresh, ctx)
         assert job.ds.jobid == "job1"
         assert job.ds.start_time == job_ds.start_time
+
+
+class TestCli:
+    def test_parse_ts_accepts_z(self):
+        """A trailing Z parses on every supported Python, not only 3.11+."""
+        assert _parse_ts("2024-01-01T00:00:00Z") == datetime(2024, 1, 1, tzinfo=timezone.utc)
 
 
 # ---------------------------------------------------------------------------
