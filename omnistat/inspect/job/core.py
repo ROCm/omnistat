@@ -127,12 +127,15 @@ class Job:
         """
         use_store = store is not None and ds.supports_context_cache
         source_id = ds.source_id()
+        # An explicit interval (--interval) is a per-call override; it must not
+        # be persisted in the snapshot as though discovery had found it.
+        overridden = ds.sampling_interval is not None
         if use_store and not refresh:
             ctx = load_context(store, jobid, source_id)
             if ctx is not None:
                 return cls.from_context(ds, ctx, store=store, **kw)
         job = cls.discover(ds, jobid, store=store, **kw)
-        if job is not None and use_store and job.is_complete():
+        if job is not None and use_store and job.is_complete() and not overridden:
             save_context(store, job.context, source_id)
         return job
 
@@ -180,7 +183,7 @@ class Module:
         if self._store is None or not is_complete(self.ds):
             return self.build()
         key = (self.ds.jobid, self.name, self.ds.source_id())
-        params = self._params()
+        params = self._cache_params()
         hit = self._store.get(*key, params=params)
         if hit is not None:
             return hit
@@ -190,6 +193,21 @@ class Module:
 
     def _params(self) -> dict[str, Any]:
         return {k: getattr(self.p, k) for k in self.param_defaults}
+
+    def _cache_params(self) -> dict[str, Any]:
+        """Module knobs plus the window and sampling interval they were computed over.
+
+        A cached result is only valid for that window and step, so a different
+        ``--start``/``--end`` or ``--interval`` must miss rather than be served
+        the earlier result.
+        """
+        ctx = self.ds.to_context().to_dict()
+        return {
+            **self._params(),
+            "start_time": ctx["start_time"],
+            "end_time": ctx["end_time"],
+            "sampling_interval": ctx["sampling_interval"],
+        }
 
     def build(self) -> Any:
         raise NotImplementedError
