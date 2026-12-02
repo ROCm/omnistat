@@ -162,6 +162,40 @@ Each list entry has the same outer shape as a `stats.variance.by_*` entry (`sour
 
 The three **spatial** variance lists (`by_node`/`by_gpu_id`/`by_gpu`) carry exactly the same outer shape as `stats.variance.by_*` entries (`source`/`label`/`name`/`unit`/`reduction`/`n`/`cv`/`min`/`max`/`all`|`percentiles`) **plus a `kernel` field** holding the full kernel name; `source` is `"GPU"`, `label` is `"Mean dispatch duration"`, `unit` is `"ns"`, and `reduction` is `"ratio"` (Δduration ÷ Δdispatches). The compared quantity is each kernel's **mean dispatch duration** (ns/dispatch); it is a counter ratio rather than a temporal mean, but the outer entry shape matches a gauge entry, so these fold directly into the matching gauge variance subsection. All three variance lists are `[]` when nothing crossed `cv_threshold`. Only the **top kernels** participate in variance (under `--verbose`, "top kernels" is the full kernel set, so variance is computed for every kernel).
 
+### `stats.rccl`
+`null` when RCCL tracing was off / no RCCL data exists (the report omits the RCCL section entirely). Otherwise:
+
+```jsonc
+{
+  "total_calls": <int>, "total_logical_bytes": <int>,
+  "num_gpus_reporting": <int>,     // distinct (instance, card) pairs seen
+  "late_records": <int>,           // node-level; records dropped as late (0 if none)
+  "collectives": [                 // total_logical_bytes desc; bounded at 7 by the collector
+    { "collective": "AllReduce", "calls": <int>, "total_logical_bytes": <int>,
+      "mean_logical_bytes": <float>, "comm_sizes": ["8"] }   // communicator sizes seen
+  ],
+  "by_size_bucket": [ { "size_bucket": "4M", "calls": <int>, "total_logical_bytes": <int> } ],
+  "by_datatype":    [ { "datatype": "bfloat16", "calls": <int>, "total_logical_bytes": <int> } ],
+  "communicators": {               // null when no creation or init data was traced
+    "created": <int>,              // creation calls summed over GCDs: an 8-rank communicator counts 8
+    "by_nranks": [ { "nranks": "8", "created": <int> } ],
+    "init_total_duration_ns": <float>,
+    "mean_init_duration_ns": <float | null>   // null when created is 0
+  },
+  "variance": { "cv_threshold": <float>, "metric": "rccl",
+                "by_node": [...], "by_gpu_id": [...], "by_gpu": [...] }
+}
+```
+
+Four facts govern every RCCL number and must never be contradicted in prose:
+
+- **Bytes are logical, not wire.** `total_logical_bytes` is element count × datatype size — what the application handed RCCL. On-wire volume depends on algorithm and topology (ring AllReduce moves ≈ 2(N−1)/N × logical per rank). **Never divide these by link bandwidth** or present them as achieved network throughput.
+- **Unknown datatypes count but carry 0 bytes.** A `by_datatype` row labelled `dtypeN` is a datatype the collector could not size: its calls are counted but contribute nothing to byte totals, and land in the smallest bucket. When one is present, say byte totals are a lower bound.
+- **All-to-all may be absent.** `ncclAllToAll`/`ncclAllToAllv` are not traced; grouped `Send`/`Recv` appear as independent calls. Never report "no all-to-all traffic".
+- **`created` counts creation calls, init time is arrival skew.** Each GCD in a communicator records its own creation, and teardown is not traced, so `created` is neither a communicator count nor a live count. `init_*_duration_ns` is dominated by waiting for the last rank, so call it rank startup skew, not setup cost.
+
+`by_size_bucket` arrives in **ascending size order** — preserve it; do not re-sort by label (`"16M"` sorts before `"4K"` as a string). In `variance`, `metric` is the block id `"rccl"`, **not** a metric name, because the block mixes two quantities: entries carry their own `name` (`collective_calls`, with an extra `collective` field; or `comm_init_total_duration_ns`), `label`, `unit` and `reduction` (`"total"`). `collective_calls` entries can appear on all three axes; `comm_init_total_duration_ns` appears only in `by_gpu`. Otherwise the entry shape matches `stats.variance.by_*`; see the folded RCCL table rule under Variance.
+
 ### `stats.variance`
 Nested under `stats` (not a top-level key).
 - `cv_threshold`, `verbose`
@@ -233,8 +267,8 @@ Read `$SCRATCH/report.json` once and produce a single markdown report at `$SCRAT
 ### Sections (in order)
 
 1. **Info** — from `overview`
-2. **Metrics Stats** — combined gauge table → counter totals → hardware counters → top kernels (from `stats`; top kernels only when `stats.kernels` is non-null). Hardware counters and top kernels are rendered as peer tables within this section (no `####` subsection headings).
-3. **Variance** — node-level → GPU-ID-level → GPU-level subsections, each combining gauge variance with the matching axis of kernel mean-dispatch-duration variance (from `stats.variance` and `stats.kernels.variance`)
+2. **Metrics Stats** — combined gauge table → counter totals → hardware counters → top kernels → RCCL (from `stats`; top kernels only when `stats.kernels` is non-null, RCCL only when `stats.rccl` is non-null). Hardware counters, top kernels and RCCL are rendered as peer tables within this section (no `####` subsection headings). For RCCL render the `collectives` table plus a one-line total, then, as bullets, whichever of the four RCCL facts in the `stats.rccl` section above apply to this job; include `by_size_bucket`/`by_datatype` only in verbose mode or when they carry a finding (a `dtypeN` datatype, or traffic concentrated in small buckets).
+3. **Variance** — node-level → GPU-ID-level → GPU-level subsections, each combining gauge variance with the matching axes of kernel mean-dispatch-duration variance and RCCL variance (from `stats.variance`, `stats.kernels.variance` and `stats.rccl.variance`)
 4. **Data Collection Quality and Hardware Health** — `health.data_collection` table + derived `health.health.indicators` findings (single combined section)
 5. **Report Metadata** — from the envelope `data_source` and `query_stats`
 
@@ -285,7 +319,7 @@ Stay factual — do not label any kernel "slow", "hot", or a "straggler".
 
 ### Variance
 
-A dedicated top-level section with three fixed subsections — Node-level, GPU-ID, GPU-level. Each subsection **combines gauge variance** (`stats.variance.by_*`, which now also carries counter `reduction: "total"` entries grouped by `source`) **with the matching axis of kernel mean-dispatch-duration variance** (`stats.kernels.variance.by_*`) **and hardware-counter-total variance** (`stats.hardware_counters.variance.by_*`); there is no standalone "Kernel variance" or "Hardware counter" subsection. Rendering rules below apply uniformly per section, gated only by `n`:
+A dedicated top-level section with three fixed subsections — Node-level, GPU-ID, GPU-level. Each subsection **combines gauge variance** (`stats.variance.by_*`, which now also carries counter `reduction: "total"` entries grouped by `source`) **with the matching axis of kernel mean-dispatch-duration variance** (`stats.kernels.variance.by_*`) **and hardware-counter-total variance** (`stats.hardware_counters.variance.by_*`) **and RCCL variance** (`stats.rccl.variance.by_*`); there is no standalone "Kernel variance", "Hardware counter" or "RCCL" subsection. Rendering rules below apply uniformly per section, gated only by `n`:
 
 - **Small section (`n ≤ 16`, entry carries `all`)** — render every key in a table. Today's `by_gpu_id` pattern.
 - **Large section (`n > 16`, entry carries `percentiles`)** — render a table **transposed so each metric is a row**, with columns `Min | Typical | Max` (`min.value`, the entry's `p50`, `max.value`, with units, no other annotations). The outer percentiles (`p5`, `p25`, `p75`, `p95`), `cv`, and `n` are available in the JSON and feed the optional annotations below; they do not appear in the table.
@@ -300,8 +334,10 @@ A small section emerges naturally in `by_gpu_id` (n ≤ 8 on MI250X), and also i
 
 **Folded hardware-counter-totals table (shared rule for every subsection).** When the hardware-counter-variance list for a subsection's axis is non-empty (`stats.hardware_counters.variance.by_node` for Node-level, `by_gpu_id` for GPU-ID, `by_gpu` for GPU-level), append a counter table **after** that subsection's gauge (and kernel) content, under a `**Hardware counter totals**` bold lead-in (no extra heading). The compared quantity is each GCD's cumulative counter total (`reduction: total`), a FLOPS-imbalance proxy. Render it **transposed** — one row per counter (`entry.counter`), columns `Min | Typical | Max` (`min.value`; `p50` for large-n or the median of `all` for small-n; `max.value`). Counter totals are dimensionless counts; pick a readable magnitude (e.g. `M`/`G` suffix) and add no `cv`/`n`/spread columns. Factual tone only — never call a GCD a straggler.
 
+**Folded RCCL table (shared rule for every subsection).** When `stats.rccl` is non-null and its variance list for the subsection's axis is non-empty, append it **last**, under a `**RCCL**` bold lead-in (no extra heading). Render it **transposed** — one row per entry, labelled `<collective> calls` for `collective_calls` entries and `Communicator init wait` for the init entry, columns `Min | Typical | Max` (same sources as the folded kernel table). Call counts are dimensionless; convert init wait ns → s per Unit Selection. Init wait only appears at GPU level. Add no `cv`/`n`/spread columns.
+
 #### Node-level variance
-If `stats.variance.by_node`, `stats.kernels.variance.by_node`, **and** `stats.hardware_counters.variance.by_node` are all empty (`[]`), write: **"All nodes behaved uniformly."** Otherwise render whichever parts have signal: the gauge table(s) below when `stats.variance.by_node` is non-empty, then the folded `**Kernel mean dispatch duration**` table (shared rule above) when `stats.kernels.variance.by_node` is non-empty, then the folded `**Hardware counter totals**` table when `stats.hardware_counters.variance.by_node` is non-empty.
+If `stats.variance.by_node`, `stats.kernels.variance.by_node`, `stats.hardware_counters.variance.by_node`, **and** `stats.rccl.variance.by_node` are all empty (`[]`), write: **"All nodes behaved uniformly."** Otherwise render whichever parts have signal: the gauge table(s) below when `stats.variance.by_node` is non-empty, then the folded `**Kernel mean dispatch duration**` table (shared rule above) when `stats.kernels.variance.by_node` is non-empty, then the folded `**Hardware counter totals**` table when `stats.hardware_counters.variance.by_node` is non-empty, then the folded `**RCCL**` table when `stats.rccl.variance.by_node` is non-empty.
 
 For the gauge content, group entries by their `source` field (e.g. `GPU`, `Vendor`, `Host`, `Network`).
 
@@ -317,16 +353,16 @@ All three value columns are pure numbers in the row's display unit (no parenthet
 For the small-n case (`n ≤ 16`), keep the existing per-key table (one row per key, one column per entry) — that's the GPU-ID pattern below. No transposition needed because there's no key-vs-key cross-comparison to lose.
 
 #### GPU-ID variance
-If `stats.variance.by_gpu_id`, `stats.kernels.variance.by_gpu_id`, **and** `stats.hardware_counters.variance.by_gpu_id` are all empty (`[]`), write: **"All card slots behaved uniformly."** Otherwise render the gauge per-card table below when `stats.variance.by_gpu_id` is non-empty, then the folded `**Kernel mean dispatch duration**` table when `stats.kernels.variance.by_gpu_id` is non-empty, then the folded `**Hardware counter totals**` table when `stats.hardware_counters.variance.by_gpu_id` is non-empty.
+If `stats.variance.by_gpu_id`, `stats.kernels.variance.by_gpu_id`, `stats.hardware_counters.variance.by_gpu_id`, **and** `stats.rccl.variance.by_gpu_id` are all empty (`[]`), write: **"All card slots behaved uniformly."** Otherwise render the gauge per-card table below when `stats.variance.by_gpu_id` is non-empty, then the folded `**Kernel mean dispatch duration**` table when `stats.kernels.variance.by_gpu_id` is non-empty, then the folded `**Hardware counter totals**` table when `stats.hardware_counters.variance.by_gpu_id` is non-empty, then the folded `**RCCL**` table when `stats.rccl.variance.by_gpu_id` is non-empty.
 
 For the gauge content (always small-n on current hardware), render a single per-card table — one row per card present in any entry's `all`, one column per entry (column header = `entry.label`). Each cell shows the slot's mean (the value from `all[card]`). Slots absent from an entry's `all` (e.g. MI250X odd cards filtered out of Power) render as a dash. Pick display units per the Unit Selection rules.
 
-**Folded tables here follow the shared folded-table rules exactly** (one row per kernel for `**Kernel mean dispatch duration**`, one row per counter for `**Hardware counter totals**`, both with `Min | Typical | Max` columns where `Typical` is the median of the entry's `all` across card slots). Only the gauge table above is per-card. Do **not** transpose the folded tables into a per-card layout — i.e. never emit `Card 0 … Card 7` (or any per-slot) columns in the folded kernel/counter tables; the per-slot values collapse into the `Min | Typical | Max` columns.
+**Folded tables here follow the shared folded-table rules exactly** (one row per kernel for `**Kernel mean dispatch duration**`, one row per counter for `**Hardware counter totals**`, one row per entry for `**RCCL**`, all with `Min | Typical | Max` columns where `Typical` is the median of the entry's `all` across card slots). Only the gauge table above is per-card. Do **not** transpose the folded tables into a per-card layout — i.e. never emit `Card 0 … Card 7` (or any per-slot) columns in the folded kernel/counter tables; the per-slot values collapse into the `Min | Typical | Max` columns.
 
 Do not write an intro paragraph above the table — the section header and table column carry the metric name, and the table itself shows the per-slot values. After the table, write at most one short line of context that adds something the table cannot show, but only when it is backed by the loaded architecture profile (e.g. a note that MI250X odd cards are filtered out of Power per the profile's power-reporting quirk). Do not assert causal mechanisms that the profile does not document. Skip the line if there's nothing architecture-specific and documented to say.
 
 #### GPU variance
-If `stats.variance.by_gpu`, `stats.kernels.variance.by_gpu`, **and** `stats.hardware_counters.variance.by_gpu` are all empty (`[]`), write: **"All GPUs behaved uniformly."** Otherwise render the gauge table(s) below when `stats.variance.by_gpu` is non-empty, then the folded `**Kernel mean dispatch duration**` table when `stats.kernels.variance.by_gpu` is non-empty, then the folded `**Hardware counter totals**` table when `stats.hardware_counters.variance.by_gpu` is non-empty.
+If `stats.variance.by_gpu`, `stats.kernels.variance.by_gpu`, `stats.hardware_counters.variance.by_gpu`, **and** `stats.rccl.variance.by_gpu` are all empty (`[]`), write: **"All GPUs behaved uniformly."** Otherwise render the gauge table(s) below when `stats.variance.by_gpu` is non-empty, then the folded `**Kernel mean dispatch duration**` table when `stats.kernels.variance.by_gpu` is non-empty, then the folded `**Hardware counter totals**` table when `stats.hardware_counters.variance.by_gpu` is non-empty, then the folded `**RCCL**` table when `stats.rccl.variance.by_gpu` is non-empty.
 
 For the gauge content, group entries by `source`. Large-n (typical): one table per source group, **transposed so each metric is a row**, with columns `Min | Typical | Max` (`min.value`, `p50`, `max.value`) — same shape as Node-level, no `cv`/`n`/spread row. Small-n (`n ≤ 16`, rare): full per-GPU table from `all`.
 
