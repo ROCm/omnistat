@@ -227,7 +227,7 @@ Omnistat service, as described in
 
 ## Prometheus server
 
-Once the `omnistat-monitor` daemon is configured and running system-wide, install and configure a [Prometheus](https://prometheus.io/) server to enable automatic telemetry collection. This server typically runs on an administrative host and can be installed via OS package manager, by downloading a [precompiled binary](https://prometheus.io/download/), or using a [Docker image](https://hub.docker.com/u/prom). The install steps below highlight installation via package manager followed by a simple scrape configuration.
+Once the `omnistat-monitor` daemon is configured and running system-wide, install and configure a [Prometheus](https://prometheus.io/) server to enable automatic telemetry collection. This server typically runs on an administrative host and can be installed via OS package manager, by downloading a [precompiled binary](https://prometheus.io/download/), or using a [Docker image](https://hub.docker.com/u/prom). The install steps below highlight installation via package manager followed by a simple scrape configuration. A Prometheus-compatible server such as [VictoriaMetrics](https://victoriametrics.com/) can also be used.
 
 1. Install: Prometheus server (via package manager)
 

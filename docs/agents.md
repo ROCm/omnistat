@@ -55,9 +55,9 @@ Before invoking a skill, ensure the following are in place:
 1. **A Python environment with omnistat installed**, providing the
    `omnistat-inspect` command. See the [user-mode
    installation](user-mode/user-install.md) guide.
-2. **A data source**, either a running VictoriaMetrics instance with the
-   Omnistat database loaded (the **open-database** skill automates this), or
-   CSV exports produced by `omnistat-query --export`.
+2. **A data source**, either a running Prometheus or VictoriaMetrics server
+   with Omnistat data (the **open-database** skill automates this for user-mode
+   databases), or CSV exports produced by `omnistat-query --export`.
 3. **The Omnistat skills**, obtained from a checkout of the [source
    repository](https://github.com/ROCm/omnistat) and enabled for your agent
    (see *Enabling the skills with an agent* below).
