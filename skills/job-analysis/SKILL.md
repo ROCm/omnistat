@@ -33,7 +33,7 @@ Analyze GPU telemetry data collected by Omnistat for HPC/AI workloads. This skil
 This skill is built entirely around `omnistat-inspect`, the consolidated analysis CLI. It is your single entry point for every phase:
 
 - **Baseline characterization** — `omnistat-inspect --tsdb-url $TSDB_URL job JOBID report` produces the structured report card (overview, stats, variance, data-collection, health). Start every analysis here: it is the fastest way to understand scale, runtime, utilization, variance, and health in a single call.
-- **Deep-dive subcommands** — `job JOBID info` (metadata/topology), `stats` (gauges, counters, hardware counters, and per-node/per-GPU variance), `health` (data-collection coverage and health checks), `iterations` (iteration boundaries and per-iteration stats), `query` (arbitrary PromQL), and `timeseries` (raw series export).
+- **Deep-dive subcommands** — `job JOBID info` (metadata/topology), `stats` (gauges, counters, hardware counters, kernel and RCCL traces, and per-node/per-GPU variance), `health` (data-collection coverage and health checks), `iterations` (iteration boundaries and per-iteration stats), `query` (arbitrary PromQL), and `timeseries` (raw series export).
 - **Data-source inspection** — `omnistat-inspect --tsdb-url $TSDB_URL db info` lists the jobs and metrics available in the backend (no job context required).
 
 For anything not covered by a subcommand, drop to raw PromQL via `query` (TSDB) or `curl` against the TSDB HTTP API.
@@ -42,8 +42,8 @@ For anything not covered by a subcommand, drop to raw PromQL via `query` (TSDB) 
 
 Every `omnistat-inspect job JOBID` invocation resolves the job's time window in one of two ways:
 
-- **Discovery (default):** omits `--start`/`--end`; the tool scans the database to discover the job's time range and topology. Add `--cache-dir DIR` to persist the discovery snapshot and per-section results so repeat calls are cheap (no re-scan, no re-query).
-- **Direct window:** pass both `--start ISO8601` and `--end ISO8601` (optionally `--interval SECONDS`) to skip discovery entirely and analyze an exact window — useful for zooming into a single phase or iteration you found earlier.
+- **Discovery (default):** omits `--start`/`--end`; the tool scans the database (on a TSDB, the last 365 days) to discover the job's time range and topology; for an older job, use a direct window. Add `--cache-dir DIR` to persist the discovery snapshot and per-section results so repeat calls are cheap (no re-scan, no re-query).
+- **Direct window:** pass both `--start ISO8601` and `--end ISO8601` (optionally `--interval SECONDS`) to skip discovery entirely and analyze an exact window — useful for zooming into a single phase or iteration you found earlier. Write timestamps with an explicit offset (`+00:00`); a trailing `Z` needs Python 3.11+. Use a separate `--cache-dir` (or none) for each window: cached results are stored per job, not per window, so a reused cache returns the results of whichever window ran first.
 
 ```bash
 # Discovery + cache (cheap repeat calls)
@@ -51,7 +51,7 @@ omnistat-inspect --tsdb-url $TSDB_URL --cache-dir $SCRATCH/cache job JOBID repor
 
 # Direct window (no discovery scan)
 omnistat-inspect --tsdb-url $TSDB_URL job JOBID \
-  --start 2026-01-01T12:00:00Z --end 2026-01-01T12:10:00Z report
+  --start 2026-01-01T12:00:00+00:00 --end 2026-01-01T12:10:00+00:00 report
 ```
 
 #### Cache-dir reuse for late-pipeline `query` / `timeseries`
@@ -72,7 +72,7 @@ omnistat-inspect --tsdb-url $TSDB_URL --cache-dir $SCRATCH/cache job JOBID \
 
 Because the rehydrated snapshot restores the discovered **sampling interval**,
 the default query step is the sampling interval (`max(sampling_interval, 1s)`) —
-exactly what you want for full-resolution queries. Notes:
+full resolution unless sampling is sub-second, where `query --step` is needed. Notes:
 
 - **Do not** reach for `--start`/`--end` just to "scope to the discovered
   window" — passing them *skips* discovery and drops the sampling interval, so
@@ -81,8 +81,8 @@ exactly what you want for full-resolution queries. Notes:
   pair them with `--interval` to keep the step correct.
 - For a deliberately coarser step on a single `query` (e.g. an overview of a
   long job), pass `--step SECONDS` directly; it overrides the default for that
-  call only. (`timeseries` has no `--step`; control its resolution via the
-  cached interval or the global `--interval`.)
+  call only. (`timeseries` has no `--step`; control its resolution with
+  `--interval` and a fresh `--cache-dir`.)
 
 ## Prerequisites
 
@@ -90,7 +90,7 @@ exactly what you want for full-resolution queries. Notes:
    - **VictoriaMetrics running** with the Omnistat database loaded (use the `open-database` skill if needed), OR
    - **CSV exports** from `omnistat-query --export` (no TSDB required)
 2. **Python virtual environment activated** with omnistat installed (`pip install .` from the omnistat repo root) — this provides `omnistat-inspect`. Confirm with `which omnistat-inspect`.
-3. **Job ID(s)** to analyze (discover available jobs with `omnistat-inspect --tsdb-url $TSDB_URL db info` or `omnistat-inspect --csv-dir /path/to/exports db info`)
+3. **Job ID(s)** to analyze (discover available jobs with `omnistat-inspect --tsdb-url $TSDB_URL db info`; a CSV export usually lists none, see CSV Mode)
 
 ## Setup
 
@@ -133,7 +133,16 @@ omnistat-inspect --csv-dir $CSV_DIR --cache-dir $SCRATCH/cache job JOBID health
 
 **Note:** The `job query` subcommand (arbitrary PromQL) is not available in CSV mode — it requires a TSDB backend.
 
-The `db info` subcommand verifies database connectivity and reports all available jobs with their time ranges, node counts, users, and partitions, plus the full list of available metrics. Use this output to select a job ID and confirm you are looking at the right database.
+An export carries less than the database it came from, so some results come back empty or `null` for that reason alone. Never report them as clean:
+- **The job ID is not checked.** The whole export is treated as the requested job; `db info` lists jobs only if the export includes `rmsjob_info`, which it usually does not.
+- **No GPU type.** `rocm_version_info` is not exported, so `overview.gpu_type` is empty and no architecture profile can be selected.
+- **Coarser data.** The export is sampled at `omnistat-query --interval` (default 30 s), often much coarser than collection; peaks between samples are lost.
+- **Not every GPU metric.** Utilization, memory used, temperature, clock and power are exported, plus xGMI, hardware-counter and kernel-trace data when collected; HBM temperature is not.
+- **No RAS or RCCL data,** so the RAS health checks and `stats.rccl` are empty.
+- **No `omnistat_info`:** the Omnistat version is unknown, the sampling interval is inferred from sample spacing, and the push-health checks cannot run.
+- **No job metadata:** user, partition, GPU count and annotations come back empty.
+
+On a TSDB, the `db info` subcommand verifies database connectivity and reports all available jobs with their time ranges, node counts, users, and partitions, plus the full list of available metrics. Use this output to select a job ID and confirm you are looking at the right database.
 
 ## Analysis Workflow
 
@@ -149,7 +158,7 @@ Follow this top-down, hypothesis-driven workflow. Each phase builds on the previ
 
 ### Job Discovery and Characterization
 
-**The first step of every analysis is the one-shot report.** It is the factual baseline the rest of the workflow builds on — a single call that returns the job overview, the full `stats` block (gauges, counters, hardware counters, variance), and the `health` block (data-collection coverage + hardware health). Save it and reuse its embedded blocks; the downstream sections below consume this output rather than re-fetching the same data.
+**The first step of every analysis is the one-shot report.** It is the factual baseline the rest of the workflow builds on — a single call that returns the job overview, the full `stats` block (gauges, counters, hardware counters, kernels, RCCL, variance), and the `health` block (data-collection coverage + hardware health). Save it and reuse its embedded blocks; the downstream sections below consume this output rather than re-fetching the same data.
 
 ```bash
 # First step — factual baseline. Embeds overview + stats + health in one JSON.
@@ -159,7 +168,7 @@ omnistat-inspect --tsdb-url $TSDB_URL --cache-dir $SCRATCH/cache job JOBID repor
 omnistat-inspect --tsdb-url $TSDB_URL db info
 ```
 
-The `report` JSON has top-level keys `overview`, `stats`, and `health`. Everything the "Data Collection and Hardware Health Validation" and "Statistical Analysis" sections need is already in this one document — you only issue additional `stats` / `health` / `info` calls to **drill down** (finer grouping), **refresh** (after `--interval` changes), or when you deliberately **skipped** the baseline report. `job info` on its own returns just the overview subset if you ever need it in isolation.
+The `report` JSON has top-level keys `overview`, `stats`, and `health`. Everything the "Data Collection and Hardware Health Validation" and "Statistical Analysis" sections need is already in this one document — you only issue additional `stats` / `health` / `info` calls to **drill down** (finer grouping), **re-run at a different `--interval`** (with a fresh `--cache-dir`; a reused cache returns the earlier results), or when you deliberately **skipped** the baseline report. `job info` on its own returns just the overview subset if you ever need it in isolation.
 
 Key information to extract:
 - **Runtime**: How long did the job run?
@@ -171,7 +180,7 @@ Key information to extract:
 
 The `job info` subcommand automatically includes `annotations` and `figure_of_merit` when the corresponding metrics are present in the database.
 
-The `job info` subcommand reports the discovered sampling interval (auto-detected from the `omnistat_info` metric's `interval_secs` label). The sampling interval is also used internally by `stats`, `health`, and `iterations` to auto-compute the finest safe query step — you do not need to pass `--interval` to these subcommands.
+The `job info` subcommand reports the discovered sampling interval (auto-detected from the `omnistat_info` metric's `interval_secs` label). Most subcommands derive their query step from this interval (see Step Selection below), so you do not need to pass `--interval`.
 
 ### GPU Architecture Detection
 
@@ -195,19 +204,25 @@ Step resolution significantly affects observed statistics. Coarse steps (e.g., 6
 
 #### Step Selection
 
-The `stats`, `health`, and `iterations` subcommands **auto-compute the finest safe query step**. The step is `max(sampling_interval, runtime / 90000)` — never finer than the actual data, never exceeding VictoriaMetrics' `search.maxPointsPerTimeseries` limit (90,000). There is no arbitrary floor: sub-second sampling intervals are preserved for short jobs where VM limits allow it.
+On a TSDB, most query steps derive from the sampling interval — the discovered one, or the value of `--interval`, a flag on the `job` group placed *before* the subcommand (`job JOBID --interval N stats`). `--interval` only takes effect with a fresh `--cache-dir` (or none): a reused cache keeps the earlier interval and returns the earlier results. In CSV mode the step does not select samples; every exported sample is read (see CSV Mode).
 
-`--interval` is a flag on the `job` group and must be placed *before* the subcommand (e.g. `job JOBID --interval N stats`), not after it. The `iterations` subcommand ignores `--interval` — it always uses an auto-computed step. For `stats` and `health` it refines the time range only, while the query step stays auto-computed.
+| Used by | Step |
+|---|---|
+| `stats`, `timeseries`, `query`, `health` data collection | sampling interval, at least 1 s |
+| `query --step SECONDS` | as given |
+| `iterations` | TSDB: sampling interval, or `runtime / 90000` if coarser; CSV: sampling interval |
+| `health` thermal and push indicators | sampling interval, at least 5 s (15 s for jobs over 1 h, 60 s over 6 h) |
+| `stats.kernels`, RAS checks, annotations, FOM | 60 s; 300 s for jobs over 10 min; 3600 s over 1 h |
 
-For `timeseries` and `query`, the default step is the discovered sampling interval (`max(sampling_interval, 1s)`) when you reuse the cached discovery snapshot via `--cache-dir` — full resolution with no extra flags. For a coarser overview on a long job, `query` accepts an explicit `--step SECONDS`; `timeseries` has no `--step`, so adjust its resolution via the cached interval or the global `--interval`.
+Queries that step at the sampling interval — `stats`, `timeseries`, `query` and `health` data collection — can exceed VictoriaMetrics' 90,000-points-per-series limit on a job longer than 90,000 steps (25 h at 1 s sampling). `stats`, `timeseries` and `query` then fail, while `health` reports zero reporting nodes. Rerun with a coarser `--interval` and a fresh `--cache-dir`.
 
-**When the auto-computed step is much coarser than the sampling interval** (which happens on very long jobs), state the resolution gap explicitly in the report and note which findings may be affected (especially peaks and percentiles).
+**On a TSDB, the step is coarser than the data** when sampling is sub-second, in the health indicators, and always in the kernel, RAS, annotation and FOM sections. When that affects a finding, state the resolution gap in the report, especially for peaks and percentiles.
 
 **Critical rule for peak metrics:** If peak FOM, peak utilization, or peak throughput appears degraded, **always re-verify at the finest feasible step** (using `query` with an explicit `--step`) before concluding there is a peak performance difference. Apparent peak degradation is frequently an artifact of temporal averaging — the true peaks may be identical across jobs. Do not claim peak performance differs without checking at fine resolution.
 
 ### Data Collection and Hardware Health Validation
 
-Before analyzing performance, verify that data collection was complete and reliable, and check for hardware issues. **This data is already in the baseline report's `health` block — read it from there; do not re-fetch.** Only run `health` standalone if you skipped the baseline report or need to refresh after changing `--interval`:
+Before analyzing performance, verify that data collection was complete and reliable, and check for hardware issues. **This data is already in the baseline report's `health` block — read it from there; do not re-fetch.** Only run `health` standalone if you skipped the baseline report or need it at a different `--interval` (with a fresh `--cache-dir`):
 
 ```bash
 # Standalone health (only if you skipped the baseline report or are refreshing)
@@ -241,14 +256,14 @@ Follow these steps in order. **Do not skip steps or move to iteration analysis u
 
 #### Step 1: Read the baseline stats
 
-The job's `stats` are **already in the baseline report** (`report_JOBID.json` → `stats`): global gauge/counter summaries, hardware counters, and per-node / per-GPU variance, all in one block — no `--category` or `--level` flags exist or are needed. Read them from the baseline; only run `stats` standalone if you skipped the report or are refreshing after an `--interval` change:
+The job's `stats` are **already in the baseline report** (`report_JOBID.json` → `stats`): global gauge/counter summaries, hardware counters, kernel and RCCL summaries, and per-node / per-GPU variance, all in one block — no `--category` or `--level` flags exist or are needed. Read them from the baseline; only run `stats` standalone if you skipped the report or need it at a different `--interval` (with a fresh `--cache-dir`):
 
 ```bash
 # Standalone stats (only if you skipped the baseline report or are refreshing)
 omnistat-inspect --tsdb-url $TSDB_URL --cache-dir $SCRATCH/cache job JOBID stats > $SCRATCH/stats_JOBID.json
 ```
 
-The `stats` block has keys `gauges`, `counters`, `hardware_counters`, and `variance`. Counter metrics (cumulative values like bytes transferred, energy consumed) are automatically detected and produce delta-based totals. Gauge metrics produce mean/min/max/cv/percentiles. The `cv` (coefficient of variation) field measures relative dispersion — high CV indicates non-uniform distribution across GPUs or nodes.
+The `stats` block has keys `gauges`, `counters`, `hardware_counters`, `kernels`, `rccl`, and `variance`; `hardware_counters`, `kernels` and `rccl` are `null` when their collector was off. Counter metrics (cumulative values like bytes transferred, energy consumed) are automatically detected and produce delta-based totals. Gauge metrics produce mean/min/max/cv/percentiles. The `cv` (coefficient of variation) field measures relative dispersion — high CV indicates non-uniform distribution across GPUs or nodes.
 
 #### Step 2: Identify anomalous metrics
 
@@ -273,7 +288,7 @@ Use `--verbose` to force full per-entity arrays even for large jobs. To raise se
 omnistat-inspect --tsdb-url $TSDB_URL --cache-dir $SCRATCH/cache job JOBID stats --cv-threshold 0.02 --verbose > $SCRATCH/stats_verbose_JOBID.json
 ```
 
-The step is auto-computed to stay within `maxPointsPerTimeseries` limits, so queries should not fail due to point limits. If a query does fail, the `--interval` flag can be used as an override to force a coarser step.
+On very long jobs these queries can exceed the TSDB's points-per-series limit (see Step Selection); if one is rejected, rerun with a coarser `--interval` and a fresh `--cache-dir`.
 
 The variance breakdown answers critical questions that the global summary cannot:
 - Is the anomaly systemic (all nodes/GPUs equally affected) or localized?
@@ -323,7 +338,7 @@ omnistat-inspect --tsdb-url $TSDB_URL --cache-dir $SCRATCH/cache job JOBID itera
 ```
 
 The `iterations` subcommand:
-1. **Identifies iteration boundaries** from averaged GPU utilization — finds sustained idle periods (below `--low-threshold` for at least `--min-idle-seconds`) that separate iterations
+1. **Identifies iteration boundaries** from averaged GPU utilization (or another metric via `--metric`) — finds sustained idle periods (below `--low-threshold` for at least `--min-idle-seconds`) that separate iterations
 2. **Computes per-iteration duration** — often the single most informative metric for detecting performance degradation
 3. **Computes the utilization integral** — total GPU-%-seconds per iteration, measuring actual GPU compute work delivered independent of how long it took:
    - If utilization integral is constant across iterations but duration varies → the GPUs do the same work but something else (communication, I/O) takes longer
@@ -726,11 +741,7 @@ The `omnistat-inspect` tool applies this join automatically in all subcommands.
 
 ### Step Selection
 
-For `stats`, `health`, and `iterations`, the query step is **auto-computed** as `max(sampling_interval, runtime / 90000)` — no `--interval` required. This ensures the finest resolution that is both meaningful (not finer than the data) and within VictoriaMetrics' `search.maxPointsPerTimeseries` limit.
-
-For `timeseries` and `query`, reuse the cached discovery snapshot via `--cache-dir` so the step defaults to the discovered sampling interval (full resolution):
-- `query`: pass `--step 60` for a coarser overview on long jobs; omit it for full resolution
-- `timeseries`: no `--step` flag — control resolution via the cached interval or the global `--interval`
+See Step Selection under Resolution Sensitivity for the step each subcommand uses. Reuse the cached discovery snapshot via `--cache-dir` so the discovered sampling interval is restored. For `query`, pass `--step 60` for a coarser overview on long jobs; omit it to use the sampling interval (at least 1 s).
 
 ### Instant vs Range Queries
 
@@ -783,7 +794,7 @@ When presenting analysis results:
 The analysis is a **single self-contained document** so a reader needs nothing else. Order the sections as follows:
 
 1. **Findings Summary.** A short executive summary at the very top — lead with what is unusual or noteworthy (guideline 1). Render it as a single uniform bullet list of **at most 5 items**, each a short, scannable sentence (one observation per bullet; avoid long multi-clause sentences). **Do not** add a separate "Health status: OK" lead line above the list; instead fold health in as the **first bullet** (e.g. "**Health is clean** — no RAS errors, no thermal throttling, complete data collection"). When the job has health issues, that first bullet states them and is usually the most important finding. Keep it brief — full detail lives in the Detailed Findings and Analysis section below. This is what preserves "lead with findings" now that the factual card sits above the deep analysis.
-2. **Report Card.** Render the full factual report card **exactly as the job-report skill would**, from the baseline `report_JOBID.json` you already collected (do **not** re-query). Use job-report's fixed sections verbatim: Info; Metrics Stats (the combined `Source | Metric | Mean | Max` gauge table, counter totals, hardware counters, plus job-report's optional plain-language *Distribution notes* bullets); Variance (its own section); Data Collection Quality and Hardware Health. **Do not render a separate "Report Metadata" table inside the card** — its fields (Database, Report generated) are merged into the single consolidated Analysis Metadata table at the very end (section 4) to avoid two near-duplicate metadata tables. **Keep this section strictly factual and self-contained — it must read like a stand-alone job-report report**, with **no interpretation, hypotheses, or cross-metric reasoning here** (all job-analysis interpretation belongs in Detailed Findings below, never folded into the card). For the rendering mechanics, follow the correspondingly-named sections of the **job-report** skill rather than reproducing them: **Unit Selection** (display-unit conversions), the gauge **Distribution notes** triggers, **Variance** table shapes (transposed `Min | Typical | Max`, small-n vs large-n, the Notable nodes/GPUs outlier rule), and **Deriving health severity**. If the job-report skill is not already loaded, read its `SKILL.md` for these rules before rendering. This is the factual reference, presented up front (not an appendix).
+2. **Report Card.** Render the full factual report card **exactly as the job-report skill would**, from the baseline `report_JOBID.json` you already collected (do **not** re-query). Use job-report's fixed sections verbatim: Info; Metrics Stats (the combined `Source | Metric | Mean | Max` gauge table, counter totals, hardware counters, top kernels, RCCL, plus job-report's optional plain-language *Distribution notes* bullets); Variance (its own section); Data Collection Quality and Hardware Health. **Do not render a separate "Report Metadata" table inside the card** — its fields (Database, Report generated) are merged into the single consolidated Analysis Metadata table at the very end (section 4) to avoid two near-duplicate metadata tables. **Keep this section strictly factual and self-contained — it must read like a stand-alone job-report report**, with **no interpretation, hypotheses, or cross-metric reasoning here** (all job-analysis interpretation belongs in Detailed Findings below, never folded into the card). For the rendering mechanics, follow the correspondingly-named sections of the **job-report** skill rather than reproducing them: **Unit Selection** (display-unit conversions), the gauge **Distribution notes** triggers, **Variance** table shapes (transposed `Min | Typical | Max`, small-n vs large-n, the Notable nodes/GPUs outlier rule), and **Deriving health severity**. If the job-report skill is not already loaded, read its `SKILL.md` for these rules before rendering. This is the factual reference, presented up front (not an appendix).
 3. **Detailed Findings and Analysis.** The heart of the job-analysis value-add — observations, hypotheses (clearly labeled), cross-metric reasoning, comparative analysis, and conclusions. This is where any interpretation that the report card deliberately omits belongs: dispersion (CV), distribution shape, per-node/per-GPU outliers, and what they imply. Include the query resolution / resolution-gap note here (guideline 8): state the step/resolution used and, when the query step is much coarser than the sampling interval, which findings may be affected.
 4. **Analysis Metadata** at the very end (guideline 9). This is the **single consolidated metadata + tracking table** for the whole document — it absorbs the report-card metadata fields (Database, Report generated) so there is exactly one such table, not two. (The name parallels job-report's **Report Metadata**: each skill titles the table after its output — *Report* Metadata for the factual card, *Analysis* Metadata for the analysis.) Render it as one `Field | Value` table containing: Database; Report generated; Number of turns; Total queries; Total query time; Subcommands used; Query resolution; Sampling interval.
 

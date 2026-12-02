@@ -54,13 +54,15 @@ omnistat-inspect --tsdb-url $TSDB_URL job JOBID report > $SCRATCH/report.json
 omnistat-inspect --csv-dir /path/to/csv/exports job JOBID report > $SCRATCH/report.json
 ```
 
+In CSV mode the export carries no GPU type, job metadata, RAS, RCCL or push-health data and no HBM temperature, so those parts of the report come back empty or `null`; say so rather than presenting them as clean.
+
 Useful flags:
 
 | Flag | Position | Purpose |
 |------|----------|---------|
 | `--cache-dir DIR` | global (before `job`) | Persist the discovery snapshot and per-module results so repeat calls skip the day-scan and re-computation. |
-| `--start ISO --end ISO` | `job` group (after JOBID) | Provide the job window directly to **skip job discovery** entirely (much fewer queries). Use with `--interval` when the sampling interval is known. |
-| `--interval SECONDS` | `job` group | Override discovered sampling interval. |
+| `--start ISO --end ISO` | `job` group (after JOBID) | Provide the job window directly to **skip job discovery** entirely (much fewer queries). Use with `--interval` when the sampling interval is known. Write timestamps with an offset (`+00:00`); a trailing `Z` needs Python 3.11+. |
+| `--interval SECONDS` | `job` group | Override discovered sampling interval. Takes effect only with a fresh `--cache-dir` (or none). |
 | `--refresh` | `job` group | Force fresh discovery, ignoring any cached snapshot. |
 | `--cv-threshold 0.05` | `report` subcommand | CV value above which a variance drill-down is reported (default 0.05). |
 | `--verbose` | `report` subcommand | Include full per-node / per-GPU arrays under `stats.variance.by_node[*].all` and `stats.variance.by_gpu[*].all`, and expand `stats.kernels.top` from the top 10 to **all** `num_kernels` kernels. |
@@ -76,11 +78,11 @@ That single invocation produces everything the report card needs.
 
   ```bash
   omnistat-inspect --tsdb-url $TSDB_URL job JOBID \
-      --start 2026-01-01T12:00:00Z --end 2026-01-01T14:30:00Z --interval 10 \
+      --start 2026-01-01T12:00:00+00:00 --end 2026-01-01T14:30:00+00:00 --interval 10 \
       report > $SCRATCH/report.json
   ```
 
-  The `query_stats.total_queries` field will be noticeably lower than a discovery run. (On the TSDB backend the overview still fills hosts/versions live; on CSV the direct path reports only what the window contains.)
+  The `query_stats.total_queries` field will be noticeably lower than a discovery run. (On the TSDB backend the overview still fills hosts/versions live; on CSV the direct path leaves the overview's hosts, GPU type and versions empty.)
 
 ## JSON Schema Reference
 
@@ -90,7 +92,7 @@ That single invocation produces everything the report card needs.
 - `generated_at` — ISO 8601 UTC timestamp of when the report was produced
 - `data_source` — `{type: "tsdb"|"csv", url?, dir?}`; `url` is present for TSDB, `dir` for CSV. This is the source of the "Database" line in Report Metadata.
 - `overview` — job identity/topology (below)
-- `stats` — gauges, counters, hardware counters, **and `variance`** (below)
+- `stats` — gauges, counters, hardware counters, kernels, RCCL, **and `variance`** (below)
 - `health` — data-collection coverage **and** health indicators (below)
 - `query_stats` — `{total_queries, total_query_time_seconds, elapsed_seconds}`; the source of the Report Metadata counts.
 
@@ -251,7 +253,7 @@ Nested under the top-level `health` key (i.e. `health.health.indicators`). This 
 | `category` | Fields | Emitted when |
 |------------|--------|--------------|
 | `ras` | `name`, `instance`, `card`, `delta` (int) | a `rocm_ras_*` counter increased over the job (`delta > 0`); one entry per series |
-| `thermal` | `instance`, `card`, `max` (°C) | a GPU's max compute-die temperature ≥ 90 °C |
+| `thermal` | `instance`, `card`, `max` (°C) | a GPU's max `rocm_temperature_celsius` ≥ 90 °C |
 | `push_exceeded` | `push_interval`, `nodes_exceeded`, `worst_instance`, `worst_max_push` | any node's push duration exceeded the configured push interval |
 | `push_trend` | `first_half_mean`, `second_half_mean` | mean push duration grew > 25 % from the first half of the run to the second |
 
