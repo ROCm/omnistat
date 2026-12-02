@@ -1,0 +1,42 @@
+{
+  "evaluations": [
+    {
+      "id": "omnistat-report-summary",
+      "skill_should_trigger": true,
+      "prompt": "Give me a summary report of job 4421 from the Omnistat data in ./omnistat_export: GPU utilization, energy, and any hardware health issues."
+    },
+    {
+      "id": "omnistat-report-card",
+      "skill_should_trigger": true,
+      "prompt": "Can you produce a report card for SLURM job 88123? The Omnistat database is already running at localhost:9090."
+    },
+    {
+      "id": "omnistat-report-what-happened",
+      "skill_should_trigger": true,
+      "prompt": "What did my training job 5521 do on the GPUs? I just want the numbers from Omnistat, not a diagnosis."
+    },
+    {
+      "id": "omnistat-report-csv-export",
+      "skill_should_trigger": true,
+      "prompt": "I exported Omnistat CSVs with omnistat-query --export for job 731. Summarize the job's power, temperature, and utilization."
+    },
+    {
+      "id": "omnistat-report-not-why",
+      "skill_should_trigger": false,
+      "note": "Explaining a slowdown is job-analysis; job-report only reports what happened.",
+      "prompt": "Job 4421 ran 30% slower than last week's run of the same input. Use the Omnistat data to figure out why."
+    },
+    {
+      "id": "omnistat-report-not-open-db",
+      "skill_should_trigger": false,
+      "note": "Making a database queryable is open-database.",
+      "prompt": "I have an Omnistat data_prom directory from a user-mode job. Start VictoriaMetrics on it so I can query it."
+    },
+    {
+      "id": "omnistat-report-not-collect",
+      "skill_should_trigger": false,
+      "note": "Configuring collection for a future job; no job data to report on.",
+      "prompt": "How do I turn on RCCL tracing in Omnistat for my next SLURM job?"
+    }
+  ]
+}
