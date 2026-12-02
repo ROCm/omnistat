@@ -120,7 +120,7 @@ directories will be loaded into the merged database.
 
 To explore and process raw Omnistat data without relying on the Docker
 environment or a Prometheus/VictoriaMetrics server, the `omnistat-query` tool
-has an option to export all time series data to CSV files.
+has an option to export the time series listed below to CSV files.
 ```bash
 ${OMNISTAT_DIR}/omnistat-query --job ${jobid} --interval 1 --export
 ```
@@ -147,6 +147,12 @@ following table.
 | `omnistat-vendor.gpu.csv`       | `vendor_counters`            | Per-GPU vendor PM counters (accelerator energy, power).  |
 | `omnistat-xgmi.gpu.csv`         | `xgmi`                       | GPU-to-GPU xGMI interconnect read and write data.            |
 | `omnistat-kernel-trace.gpu.csv` | `kernel_trace`               | Per-kernel dispatch counts and execution durations.      |
+
+```{note}
+CSV exports may not include all collected data, such as extended GPU
+telemetry, network congestion counters, or annotations. The complete data
+remains available in the dashboards and in the VictoriaMetrics database.
+```
 
 Exported data can be easily loaded as a data frame using tools like Pandas for
 further processing.
