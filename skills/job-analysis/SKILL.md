@@ -38,51 +38,9 @@ This skill is built entirely around `omnistat-inspect`, the consolidated analysi
 
 For anything not covered by a subcommand, drop to raw PromQL via `query` (TSDB) or `curl` against the TSDB HTTP API.
 
-### Job-context flexibility
+### Job context, cache and query recipes
 
-Every `omnistat-inspect job JOBID` invocation resolves the job's time window in one of two ways:
-
-- **Discovery (default):** omits `--start`/`--end`; the tool scans the database (on a TSDB, the last 365 days) to discover the job's time range and topology; for an older job, use a direct window. Add `--cache-dir DIR` to persist the discovery snapshot and per-section results so repeat calls are cheap (no re-scan, no re-query).
-- **Direct window:** pass both `--start ISO8601` and `--end ISO8601` (optionally `--interval SECONDS`) to skip discovery entirely and analyze an exact window — useful for zooming into a single phase or iteration you found earlier.
-
-```bash
-# Discovery + cache (cheap repeat calls)
-omnistat-inspect --tsdb-url $TSDB_URL --cache-dir $SCRATCH/cache job JOBID report
-
-# Direct window (no discovery scan)
-omnistat-inspect --tsdb-url $TSDB_URL job JOBID \
-  --start 2026-01-01T12:00:00+00:00 --end 2026-01-01T12:10:00+00:00 report
-```
-
-#### Cache-dir reuse for late-pipeline `query` / `timeseries`
-
-The `query` and `timeseries` subcommands are typically run late in the analysis,
-well after discovery. **Always pass the same `--cache-dir` you used for the
-initial `report`/`info` call** so they rehydrate the cached discovery
-snapshot instead of re-scanning:
-
-```bash
-# Early: discovery runs once and is cached (time range + sampling interval)
-omnistat-inspect --tsdb-url $TSDB_URL --cache-dir $SCRATCH/cache job JOBID info
-
-# Later: query/timeseries reuse the snapshot — no re-scan, correct default step
-omnistat-inspect --tsdb-url $TSDB_URL --cache-dir $SCRATCH/cache job JOBID \
-  query --promql 'avg(rocm_utilization_percentage{$job, $jobstep})'
-```
-
-Because the rehydrated snapshot restores the discovered **sampling interval**,
-the default query step is the sampling interval (`max(sampling_interval, 1s)`) —
-full resolution unless sampling is sub-second, where `query --step` is needed. Notes:
-
-- **Do not** reach for `--start`/`--end` just to "scope to the discovered
-  window" — passing them *skips* discovery and drops the sampling interval, so
-  the default step silently degrades to **1s** unless you also add `--interval`.
-  Use `--start`/`--end` only when you genuinely want a narrower sub-window, and
-  pair them with `--interval` to keep the step correct.
-- For a deliberately coarser step on a single `query` (e.g. an overview of a
-  long job), pass `--step SECONDS` directly; it overrides the default for that
-  call only. (`timeseries` has no `--step`; control its resolution with
-  `--interval`.)
+Pass the same `--cache-dir` on every call so discovery runs once and later calls reuse it. [reference/inspect.md](reference/inspect.md) covers direct `--start`/`--end` windows, cache reuse for late `query`/`timeseries` calls, CSV mode, step selection, and query recipes such as the `rmsjob_info` join. Read *Job-context flexibility* there before using `--start`/`--end`: a direct window skips discovery and drops the sampling interval unless `--interval` is also passed.
 
 ## Prerequisites
 
@@ -112,37 +70,7 @@ omnistat-inspect --tsdb-url $TSDB_URL db info
 
 ### CSV Mode
 
-Use CSV mode when you have CSV exports from `omnistat-query --export` and no running TSDB. All subcommands except `job query` work in CSV mode — CSV mode uses whatever metrics were exported, so if a metric wasn't included in the export, it won't be available for analysis.
-
-```bash
-# 1. Create a cache directory for this analysis session
-SCRATCH=$(mktemp -d /tmp/omnistat-inspect-XXXXXX)
-echo "Cache directory: $SCRATCH/cache"
-
-# 2. Set the CSV directory path
-CSV_DIR="/path/to/csv/exports"
-
-# 3. Discover available data
-omnistat-inspect --csv-dir $CSV_DIR db info
-
-# 4. Run analysis (same subcommands as TSDB mode)
-omnistat-inspect --csv-dir $CSV_DIR --cache-dir $SCRATCH/cache job JOBID info
-omnistat-inspect --csv-dir $CSV_DIR --cache-dir $SCRATCH/cache job JOBID stats
-omnistat-inspect --csv-dir $CSV_DIR --cache-dir $SCRATCH/cache job JOBID health
-```
-
-**Note:** The `job query` subcommand (arbitrary PromQL) is not available in CSV mode — it requires a TSDB backend.
-
-An export carries less than the database it came from, so some results come back empty or `null` for that reason alone. Never report them as clean:
-- **The job ID is not checked.** The whole export is treated as the requested job; `db info` lists jobs only if the export includes `rmsjob_info`, which it usually does not.
-- **No GPU type.** `rocm_version_info` is not exported, so `overview.gpu_type` is empty and no architecture profile can be selected.
-- **Coarser data.** The export is sampled at `omnistat-query --interval` (default 30 s), often much coarser than collection; peaks between samples are lost.
-- **Not every GPU metric.** Utilization, memory used, temperature, clock and power are exported, plus xGMI, hardware-counter and kernel-trace data when collected; HBM temperature is not.
-- **No RAS or RCCL data,** so the RAS health checks and `stats.rccl` are empty.
-- **No `omnistat_info`:** the Omnistat version is unknown, the sampling interval is inferred from sample spacing, and the push-health checks cannot run.
-- **No job metadata:** user, partition, GPU count and annotations come back empty.
-
-On a TSDB, the `db info` subcommand verifies database connectivity and reports all available jobs with their time ranges, node counts, users, and partitions, plus the full list of available metrics. Use this output to select a job ID and confirm you are looking at the right database.
+For CSV exports from `omnistat-query --export` with no TSDB, read *CSV Mode* in [reference/inspect.md](reference/inspect.md) first. An export lacks several data sources, and results that are empty for that reason must never be reported as clean.
 
 ## Analysis Workflow
 
@@ -204,17 +132,7 @@ Step resolution significantly affects observed statistics. Coarse steps (e.g., 6
 
 #### Step Selection
 
-On a TSDB, most query steps derive from the sampling interval — the discovered one, or the value of `--interval`, a flag on the `job` group placed *before* the subcommand (`job JOBID --interval N stats`). In CSV mode the step does not select samples; every exported sample is read (see CSV Mode).
-
-| Used by | Step |
-|---|---|
-| `stats`, `timeseries`, `query`, `health` data collection | sampling interval, at least 1 s |
-| `query --step SECONDS` | as given |
-| `iterations` | TSDB: sampling interval, or `runtime / 90000` if coarser; CSV: sampling interval |
-| `health` thermal and push indicators | sampling interval, at least 5 s (15 s for jobs over 1 h, 60 s over 6 h) |
-| `stats.kernels`, RAS checks, annotations, FOM | 60 s; 300 s for jobs over 10 min; 3600 s over 1 h |
-
-Queries that step at the sampling interval — `stats`, `timeseries`, `query` and `health` data collection — can exceed VictoriaMetrics' 90,000-points-per-series limit on a job longer than 90,000 steps (25 h at 1 s sampling). `stats`, `timeseries` and `query` then fail, while `health` reports zero reporting nodes. Rerun with a coarser `--interval`.
+The step each subcommand uses, how `--interval` changes it, and the TSDB point limit on long jobs are under *Step Selection* in [reference/inspect.md](reference/inspect.md).
 
 **On a TSDB, the step is coarser than the data** when sampling is sub-second, in the health indicators, and always in the kernel, RAS, annotation and FOM sections. When that affects a finding, state the resolution gap in the report, especially for peaks and percentiles.
 
@@ -382,33 +300,7 @@ If individual GPUs show a different iteration pattern than the global average, t
 
 When `job info` reports annotations (`rmsjob_annotations` markers), analyze each annotated region separately. Annotations mark application phases (e.g., "training", "validation", "checkpoint") or benchmark stages, and different regions often have very different GPU behavior — job-level statistics average over them and can be misleading.
 
-**Discovering annotation time ranges:** Use `timestamp()` to find when each annotation marker was active:
-
-```promql
-timestamp(count by (marker) (rmsjob_annotations{$job} > 0))
-```
-
-This returns a time series per marker. The first and last timestamps define the region where that annotation was active. Use the `query` subcommand:
-
-```bash
-omnistat-inspect --tsdb-url $TSDB_URL --cache-dir $SCRATCH/cache job JOBID query \
-  --promql 'timestamp(count by (marker) (rmsjob_annotations{$job} > 0))' \
-  > $SCRATCH/annotation_timestamps.json
-```
-
-**Per-annotation metrics:** To compute a metric scoped to a specific annotation, join through `rmsjob_info` and `rmsjob_annotations` to propagate the `marker` label. For example, average GPU utilization per annotation region:
-
-```promql
-avg by (marker) (
-  avg by (instance) (rocm_utilization_percentage)
-  * on (instance) group_left(jobid,marker)
-    rmsjob_info{$job}
-  * on (jobid) group_left(marker)
-    count by (jobid,marker) (rmsjob_annotations{$job} > 0)
-)
-```
-
-This pattern works with any per-node or per-GPU metric. Replace `avg by (instance) (rocm_utilization_percentage)` with the metric of interest.
+The PromQL to find each marker's time range and to scope a metric to one region is under *Annotation queries* in [reference/inspect.md](reference/inspect.md).
 
 **What to look for:**
 - Do all annotated regions have similar utilization, or do some phases show dramatically different behavior?
@@ -419,42 +311,7 @@ This pattern works with any per-node or per-GPU metric. Replace `avg by (instanc
 
 For metrics or GPUs that show anomalies in the statistical analysis, fetch the raw time series.
 
-```bash
-# Export time series to file (avoids flooding context with large data)
-omnistat-inspect --tsdb-url $TSDB_URL --cache-dir $SCRATCH/cache job JOBID timeseries --metric rocm_utilization_percentage > $SCRATCH/util_timeseries.json
-
-# Filter to a specific node or GPU
-omnistat-inspect --tsdb-url $TSDB_URL --cache-dir $SCRATCH/cache job JOBID timeseries --metric rocm_utilization_percentage --node hostname1 --card 0 > $SCRATCH/node1_card0.json
-
-# Filter by any other label with --label KEY=VALUE (repeatable). Value may be a
-# regex (contains | or .*). Works on both TSDB and CSV. For example, export a
-# single hardware counter's raw series by its `name` label:
-omnistat-inspect --tsdb-url $TSDB_URL --cache-dir $SCRATCH/cache job JOBID timeseries \
-  --metric omnistat_hardware_counter --label name=SQ_INSTS_VALU_FMA_F32 > $SCRATCH/fma_f32.json
-omnistat-inspect --tsdb-url $TSDB_URL --cache-dir $SCRATCH/cache job JOBID timeseries \
-  --metric omnistat_hardware_counter --label 'name=FETCH_SIZE|WRITE_SIZE' > $SCRATCH/hbm_raw.json
-```
-
-`timeseries` exports **raw** series (no aggregation, no rate). **Derived metrics
-over time** — FLOPS, HBM bandwidth, and L1/L2 cache hit rate — are computed via the
-`query` subcommand using the ready-to-run PromQL documented in the architecture
-profile (`gpus/mi250x.md`, `gpus/mi300x.md`); the formulas are arch-specific (e.g.
-MI300X includes F8/F6F4 matrix precisions, MI250X does not). This derived-over-time
-path is **TSDB-only** (CSV exports have no PromQL engine).
-
-For ad-hoc investigation, use the `query` subcommand with raw PromQL:
-
-```bash
-# Custom aggregation -- average utilization across all GPUs over time
-omnistat-inspect --tsdb-url $TSDB_URL --cache-dir $SCRATCH/cache job JOBID query \
-  --promql 'avg(rocm_utilization_percentage * on (instance) group_left() (max by (instance) (rmsjob_info{$job,$jobstep})))' \
-  > $SCRATCH/avg_util.json
-
-# Max temperature per node over time
-omnistat-inspect --tsdb-url $TSDB_URL --cache-dir $SCRATCH/cache job JOBID query \
-  --promql 'max by (instance) (rocm_temperature_celsius * on (instance) group_left() (max by (instance) (rmsjob_info{$job,$jobstep})))' \
-  > $SCRATCH/max_temp_per_node.json
-```
+Export commands for raw series and ad-hoc `query` examples are under *Time series and ad-hoc queries* in [reference/inspect.md](reference/inspect.md).
 
 ### Cross-Metric Reasoning
 
@@ -561,193 +418,14 @@ When comparing healthy and degraded jobs, apply the variance approach (statistic
 
 ## Domain Knowledge
 
-GPU-specific details (power reporting quirks, thermal limits, memory characteristics, RAS error blocks, hardware counter formulas) are documented in the architecture profiles under `gpus/`. The sections below cover concepts that apply universally across GPU architectures.
+GPU-specific details (power reporting quirks, thermal limits, memory characteristics, RAS error blocks, hardware counter formulas) are documented in the architecture profiles under `gpus/`. The references below cover concepts that apply universally across GPU architectures.
 
-### RAS Error Interpretation
+Read the matching reference before interpreting these parts of the output:
 
-> **Keep in sync:** the general thresholds below (uncorrectable > 0 → critical; correctable Δ > 1000 → warning) are duplicated in the job-report skill's "Deriving health severity" table. Update both together.
-
-RAS (Reliability, Availability, Serviceability) error counters are **cumulative** -- they increase monotonically during GPU operation. To determine errors during a job, compare the start and end values (delta).
-
-**General thresholds:**
-- **Uncorrectable errors > 0**: Critical. Any uncorrectable ECC error indicates data corruption risk.
-- **Correctable errors > 1000 (delta)**: Degrading. High correctable error rates suggest failing memory.
-- **Correctable errors < 1000 (delta)**: Normal. Small numbers of correctable errors are routine.
-
-Consult the GPU architecture profile for platform-specific error block names and their meanings.
-
-### Hardware Counters
-
-If `omnistat_hardware_counter` metrics are present, the `stats` subcommand discovers and summarizes them automatically under the `hardware_counters` key:
-
-```bash
-# hardware_counters (and derived FLOPS) are part of the stats output
-omnistat-inspect --tsdb-url $TSDB_URL --cache-dir $SCRATCH/cache job JOBID stats > $SCRATCH/stats_JOBID.json
-```
-
-Hardware counters are **cumulative** — values grow monotonically within a session. The delta represents total work done during the job. `stats` computes this per GCD (`(instance, card)`) over the full job range, using reset-aware **`increase()`** summation (server-side on the TSDB; despike + client-side `increase()` on CSV). This spans the **fine-step** range (not a coarse step, which would truncate the first ~300 s plus a trailing partial window and undercount by 30-100 %) and tolerates the ROCm spurious-zero glitch (`100, 0, 100`). It emits totals, two rates, observed spans, a `monotonic` flag, per-series counts, and architecture-specific FLOPS for every counter present.
-
-**Time-multiplexing is not yet handled.** When the profiler rotates through counter sets (more counters than hardware slots), a **time-multiplexed counter behaves like a *rate*, not a cumulative counter**: it resets on every counter-set change (possibly every sample), so the TSDB series is bounded/churning (e.g. `50, 50, 60, 60, 55, 55`) rather than monotonically growing. The `increase()`-based totals here (and the default `stats` output) are **not valid** for such counters and are **not yet supported**. If a counter's totals/FLOPS look implausible (e.g. far above the architecture's per-GCD peak), suspect time-multiplexing and corroborate with `num_series` and the raw `omnistat_hardware_counter` series shape (a churning, non-monotonic series confirms it).
-
-**Active vs effective.** Each `rows[]` entry (and each `flops[]` entry) carries two rates:
-- **active** (`active_rate` / `active_rate_flops_per_s`) = total ÷ each GCD's own observed span — *how fast it computed while accumulating*.
-- **effective** (`effective_rate` / `effective_rate_flops_per_s`) = total ÷ full job wall time — *includes startup/activation idle*.
-
-`active > effective` by roughly the startup-idle fraction; a low `effective` with a healthy `active` means the GCDs were idle for much of the wall clock. Use `observed_span_seconds` to see how short the accumulating window was. Note activation stagger: on large jobs only a fraction of GCDs report at the job's first/last instants, so check `num_series` reflects the full GCD count (the fine-step range query captures staggered series that a boundary query would miss).
-
-**Reevaluation procedure.** When a row's `monotonic` is `false`, or the numbers look inconsistent with the workload (e.g. FLOPS far above the architecture's per-GCD peak, or a scenario with heavy counter multiplexing), cross-check the default against a VictoriaMetrics `increase()` query over the job range:
-
-```promql
-sum(increase(omnistat_hardware_counter{name="SQ_INSTS_VALU_MFMA_MOPS_BF16"}[<job-range>]))
-```
-
-Apply the same FLOPS formula to the `increase()` result and compare to `total_flops`. For a genuinely cumulative counter the two should agree (the default *is* a reset-aware `increase()` over the same range). Caveat: this cross-check only validates the cumulative case — it does **not** rescue a time-multiplexed counter, whose series is rate-like rather than cumulative (see "Time-multiplexing is not yet handled" above); `increase()` over a churning series is meaningless, so neither the default nor this query is valid there.
-
-The set of counters varies by job configuration (e.g., one job may have F32 VALU counters while another has F64). The `hardware_counters` block reflects whichever counters are actually present.
-
-**Per-GCD imbalance (FLOPS-imbalance proxy).** `hardware_counters.variance` carries per-counter-name spatial variance of the per-GCD counter totals (`reduction: "total"`, `metric: "counter_total"`), with the same `by_node`/`by_gpu_id`/`by_gpu` shape as `stats.kernels.variance` plus a `counter` field. Because FLOPS scale linearly with the hardware-counter total, the between-GCD `cv` and `min`/`max` here are a **direct FLOPS-imbalance proxy** — a single straggler GCD (and the FLOPS imbalance it implies) surfaces as a `by_gpu` entry that the scalar `num_series`/`total` in `rows[]` cannot show. CV-gated like all variance, so uniform counters are absent.
-
-The `stats` figures above are **whole-job scalars**. For the same metrics **over
-time** — FLOPS, HBM read/write bandwidth, and L1/L2 cache hit rate as time series —
-the architecture profile (`gpus/`) provides ready-to-run PromQL you paste into the
-`query` subcommand (TSDB-only). Raw single-counter series (no rate) are available on
-both backends via `timeseries --metric omnistat_hardware_counter --label name=<COUNTER>`.
-
-Consult the GPU architecture profile (`gpus/`) for platform-specific counter names, FLOPS formulas, per-GCD peaks, and bandwidth interpretation.
-
-### RCCL Communication
-
-`stats.rccl` carries the RCCL calls the job made. It is `null` when nothing was
-recorded: tracing was off, or the job made no traced call (`ncclAllToAll` is not
-traced, see constraint 3), so `null` is never evidence that the job did not
-communicate. It holds job-wide totals,
-breakdowns by collective, message-size bucket and datatype, communicator creation
-and init wait, and a `variance` block.
-
-What it is good for: **`variance.by_gpu` with `name: "comm_init_total_duration_ns"`
-is the single most actionable entry**. Each GCD's value is its total time inside
-every communicator-creation call it made (`ncclCommInitRank`, `ncclCommSplit`, …),
-and creation synchronizes across ranks. When every GCD created the same
-communicators, as in a data-parallel job with one world communicator, a spread
-means one rank arrived late while the others blocked waiting, and **the late rank
-is the entry's minimum**: it waited least because the others were already
-waiting. When GCDs created different communicators (tensor- or pipeline-parallel
-groups, splits), a spread can reflect that alone; compare per-GCD
-`omnistat_rccl_comm_created_count` with the `query` subcommand before naming a
-late rank. This entry appears only in `by_gpu`. Pair it with the activation stagger in
-`health.data_collection` to separate "one rank started late" from "one rank was
-slow to reach the collective".
-
-Entries named `collective_calls` (each carrying a `collective` field) show which
-GCDs do different communication work, not load imbalance. Collectives such as
-AllReduce never vary within a communicator, since every rank takes part; a spread
-comes from point-to-point `Send`/`Recv` (expected under pipeline parallelism),
-from ranks in different communicators, or, among ranks that should be symmetric,
-from a rank that stopped early or a trace cut short. The default 5%
-`cv_threshold` hides small differences such as one rank a single call behind;
-rerun with a lower `--cv-threshold` when looking for that.
-
-Four constraints bound every conclusion you may draw, and each has burned someone:
-
-1. **Byte totals are logical, not wire.** `total_logical_bytes` is element count ×
-   datatype size. Ring AllReduce moves roughly 2(N−1)/N × that per rank, and other
-   algorithms differ. **Never compute achieved bandwidth** by dividing these by
-   elapsed time or link capacity, and never compare them against the network
-   counters in `stats.counters` as if they measured the same thing.
-2. **Unknown datatypes count but carry zero bytes.** When `by_datatype` has a
-   `dtypeN` row (a datatype the collector could not size), byte totals are a lower
-   bound and the smallest size bucket is inflated. Say so rather than reporting a
-   mean message size as fact.
-3. **Absence of all-to-all is not evidence.** `ncclAllToAll`/`ncclAllToAllv` are not
-   traced at all. A job doing heavy all-to-all may show only `Send`/`Recv`, or
-   nothing. Never conclude "the job does no all-to-all communication".
-4. **`communicators.created` counts creation calls, not communicators.** Each GCD
-   in a communicator records its own creation, so one 8-rank communicator counts 8;
-   when every rank was traced, a `by_nranks` row's `created ÷ nranks` estimates the
-   communicators of that size. Teardown is not traced, so the count only grows.
-
-`late_records > 0` means the collector could not place records in a retained time
-bin — the trace is incomplete, so treat call counts as lower bounds and say the
-data was lossy. This is an Omnistat bookkeeping signal and does **not** mean the
-application's communication failed.
-
-### Metric Reference
-
-**GPU Metrics** (per-GPU, include `card` label):
-| Metric | Description |
-|--------|-------------|
-| `rocm_utilization_percentage` | GPU compute utilization (%) |
-| `rocm_vram_used_percentage` | GPU memory utilization (%) |
-| `rocm_vram_total_bytes` | Total GPU memory (bytes) |
-| `rocm_average_socket_power_watts` | Average socket power (W) |
-| `rocm_sclk_clock_mhz` | GPU clock speed (MHz) |
-| `rocm_mclk_clock_mhz` | Memory clock speed (MHz) |
-| `rocm_temperature_celsius` | GPU temperature (C) |
-| `rocm_temperature_memory_celsius` | Memory temperature (C) |
-
-**Host Metrics** (per-node):
-| Metric | Type | Description |
-|--------|------|-------------|
-| `rocm_num_gpus` | gauge | Number of GPUs in the node |
-| `omnistat_host_cpu_aggregate_core_utilization` | gauge | Instantaneous busy CPU cores (0 to num_logical_cores) |
-| `omnistat_host_cpu_load1` | gauge | 1-minute CPU load average |
-| `omnistat_host_mem_available_bytes` | gauge | Available host memory (bytes) |
-| `omnistat_host_mem_free_bytes` | gauge | Free host memory (bytes) |
-| `omnistat_host_mem_total_bytes` | gauge | Total host memory (bytes) |
-| `omnistat_host_io_read_local_total_bytes` | counter | Local disk reads (bytes, cumulative) |
-| `omnistat_host_io_write_local_total_bytes` | counter | Local disk writes (bytes, cumulative) |
-
-**Network Metrics** (per-node, per-interface via `interface` label):
-| Metric | Type | Description |
-|--------|------|-------------|
-| `omnistat_network_tx_bytes` | counter | Bytes transmitted (cumulative) |
-| `omnistat_network_rx_bytes` | counter | Bytes received (cumulative) |
-
-**Vendor Metrics** (per-node, node-level power from platform BMC, `vendor` label):
-| Metric | Type | Description |
-|--------|------|-------------|
-| `omnistat_vendor_power_watts` | gauge | Total node power (W) |
-| `omnistat_vendor_accel_power_watts` | gauge | Accelerator (GPU) power (W) |
-| `omnistat_vendor_cpu_power_watts` | gauge | CPU power (W) |
-| `omnistat_vendor_memory_power_watts` | gauge | Memory power (W) |
-| `omnistat_vendor_energy_joules` | counter | Total node energy (J, cumulative) |
-| `omnistat_vendor_accel_energy_joules` | counter | Accelerator energy (J, cumulative) |
-| `omnistat_vendor_cpu_energy_joules` | counter | CPU energy (J, cumulative) |
-| `omnistat_vendor_memory_energy_joules` | counter | Memory energy (J, cumulative) |
-
-**GPU Cumulative Counters** (compute delta for rates):
-| Metric | Description |
-|--------|-------------|
-| `rocm_xgmi_total_read_kilobytes` | xGMI data read (KB, cumulative) |
-| `rocm_xgmi_total_write_kilobytes` | xGMI data written (KB, cumulative) |
-
-## Query Patterns
-
-### The rmsjob_info Join
-
-All GPU/node metrics must be joined with `rmsjob_info` to filter data to a specific job's time range and nodes:
-
-```promql
-metric_name * on (instance) group_left() (max by (instance) (rmsjob_info{jobid="JOBID", jobstep=~".*"}))
-```
-
-This pattern:
-1. Selects `rmsjob_info` entries matching the job ID
-2. Takes the `max by (instance)` to get one series per node
-3. Multiplies (`*`) with the target metric, joining on the `instance` label
-4. This effectively filters the metric to only the nodes and time range where the job was running
-
-The `omnistat-inspect` tool applies this join automatically in all subcommands.
-
-### Step Selection
-
-See Step Selection under Resolution Sensitivity for the step each subcommand uses. Reuse the cached discovery snapshot via `--cache-dir` so the discovered sampling interval is restored. For `query`, pass `--step 60` for a coarser overview on long jobs; omit it to use the sampling interval (at least 1 s).
-
-### Instant vs Range Queries
-
-- **Range queries** (`query_range`): Return time series data over a time window. Used for trends, statistics, and time series export.
-- **Instant queries** (`query_instant`): Return a single value at the current time. Less useful for historical data analysis.
-- **Label values API**: Returns available label values. Used for metric discovery.
+- **RAS errors in `health`:** *RAS Error Interpretation* in [reference/domain.md](reference/domain.md).
+- **`stats.hardware_counters` is non-null:** *Hardware Counters* in [reference/domain.md](reference/domain.md), before interpreting counters or FLOPS.
+- **`stats.rccl` is non-null:** *RCCL Communication* in [reference/domain.md](reference/domain.md), before drawing any conclusion about communication.
+- **Metric names, units and labels:** [reference/metrics.md](reference/metrics.md).
 
 ## Analysis Tracking
 
