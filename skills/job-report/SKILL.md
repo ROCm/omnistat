@@ -397,8 +397,6 @@ Render `health.data_collection` as a single table (reporting/expected nodes, act
 
 #### Deriving health severity
 
-> **Keep in sync:** the RAS thresholds in the `ras` row below (uncorrectable Δ > 0 → critical; correctable Δ > 1000 → warning) are duplicated in the job-analysis skill's "RAS Error Interpretation" section. Update both together.
-
 The JSON carries **raw indicators with no severity or status** — you assign both at render time. For each indicator, map to a severity and write the `Details` prose from its numeric fields:
 
 | `category` | Severity heuristic | Details prose (weave in the numbers) |
