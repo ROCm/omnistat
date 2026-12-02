@@ -41,8 +41,9 @@ whatever work the GPU was doing at sampling time.
 
 ### Prerequisites
 
-1. Build and install the ROCprofiler collector extension, as described under
-   Optional component(s) for {ref}`system-mode <optional-components>` or
+1. Build and install the ROCprofiler collector extension against ROCm 6.4 or
+   later, as described under Optional component(s) for
+   {ref}`system-mode <optional-components>` or
    {ref}`user-mode <user-optional-components>`. Omnistat reports an error and
    exits if the extension is missing.
 2. Enable the collector in the Omnistat configuration file:
@@ -356,7 +357,7 @@ symptom is simply that one of the two data sources is silently absent.
 
 ## Older ROCm releases
 
-In ROCm versions before 10, counter collection was enabled with the
+In ROCm 7.2.x and earlier, counter collection was enabled with the
 ROCProfiler v1 tool library rather than `libomnistat_count.so`:
 
 ```shell
@@ -364,7 +365,8 @@ export HSA_TOOLS_LIB=/opt/rocm/lib/librocprofiler64.so
 export HSA_TOOLS_ROCPROFILER_V1_TOOLS=1
 ```
 
-The ROCProfiler v1 tool library mechanism these variables rely on is no longer
-available in ROCm 10, so they have no effect there. Configurations carried over
-from an older Omnistat or ROCm release should be updated to load
-`libomnistat_count.so` via `ROCP_TOOL_LIBRARIES` instead.
+These variables are set in the application's environment. They have no effect
+in later releases, which don't include the ROCProfiler v1 tool library. ROCm 6.4
+still requires them, but on ROCm 7.0 or later, applications should set
+`ROCP_TOOL_LIBRARIES` to load `libomnistat_count.so` instead. The Omnistat
+configuration remains the same with either approach.
