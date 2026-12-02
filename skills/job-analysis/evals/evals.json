@@ -1,0 +1,42 @@
+{
+  "evaluations": [
+    {
+      "id": "omnistat-analysis-why-slow",
+      "skill_should_trigger": true,
+      "prompt": "Job 4421 ran 30% slower than last week's run of the same input. Use the Omnistat data to figure out why."
+    },
+    {
+      "id": "omnistat-analysis-straggler",
+      "skill_should_trigger": true,
+      "prompt": "One of the 64 nodes in job 9001 seems to hold everyone back. Find which node or GPU it is from the Omnistat telemetry."
+    },
+    {
+      "id": "omnistat-analysis-compare",
+      "skill_should_trigger": true,
+      "prompt": "Compare job 1203, which was healthy, with job 1310, which was degraded, using the Omnistat database, and tell me what changed."
+    },
+    {
+      "id": "omnistat-analysis-dips",
+      "skill_should_trigger": true,
+      "prompt": "GPU utilization in our MI300X job keeps dipping mid-run. Omnistat was running; is it thermal throttling, the network, or something else?"
+    },
+    {
+      "id": "omnistat-analysis-not-summary",
+      "skill_should_trigger": false,
+      "note": "A factual snapshot with no diagnosis is job-report.",
+      "prompt": "Give me a summary report of job 4421 from the Omnistat data in ./omnistat_export: GPU utilization, energy, and any hardware health issues."
+    },
+    {
+      "id": "omnistat-analysis-not-open-db",
+      "skill_should_trigger": false,
+      "note": "Making a database queryable is open-database.",
+      "prompt": "I have an Omnistat data_prom directory from a user-mode job. Start VictoriaMetrics on it so I can query it."
+    },
+    {
+      "id": "omnistat-analysis-not-collect",
+      "skill_should_trigger": false,
+      "note": "Configuring collection for a future job; nothing to analyze yet.",
+      "prompt": "How do I turn on RCCL tracing in Omnistat for my next SLURM job?"
+    }
+  ]
+}
