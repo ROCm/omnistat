@@ -79,6 +79,9 @@ drop-in:
    CapabilityBoundingSet=CAP_PERFMON
 ```
 
+With this capability, Omnistat enables counter collection for all applications
+on the GPU, so applications don't need to load `libomnistat_count.so`.
+
 (counter-enablement-usage)=
 #### User-mode
 
@@ -357,7 +360,7 @@ symptom is simply that one of the two data sources is silently absent.
 
 ## Older ROCm releases
 
-In ROCm 7.2.x and earlier, counter collection was enabled with the
+In ROCm 7.2.x and earlier, user-mode counter collection was enabled with the
 ROCProfiler v1 tool library rather than `libomnistat_count.so`:
 
 ```shell
