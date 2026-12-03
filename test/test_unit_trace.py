@@ -180,16 +180,16 @@ class TestBinFreezing:
         series.bins[1000], series.bins[2000], series.bins[3000] = {}, {}, {}
 
         series.freeze(1000 - 1)  # cutoff below all: nothing moves
-        assert series.pop_frozen() == ([], {})
+        assert series.pop_frozen() == ([], {}, [])
 
         series.freeze(2000)  # inclusive at the cutoff
-        bins, _ = series.pop_frozen()
+        bins, _, _ = series.pop_frozen()
         assert bins == [(1000, {}), (2000, {})]
         assert list(series.bins.keys()) == [3000]
 
         series.bins.clear()
         series.freeze(9999)  # empty series is not an error
-        assert series.pop_frozen() == ([], {})
+        assert series.pop_frozen() == ([], {}, [])
 
     def test_freezing_keeps_deltas_and_advances_totals(self, binned):
         """Frozen bins still hold deltas; only the series total moves."""
@@ -199,11 +199,12 @@ class TestBinFreezing:
         series.bins[2000] = {"k": [2, 20]}
 
         series.freeze(2000)
-        bins, frozen_totals = series.pop_frozen()
+        bins, frozen_totals, new = series.pop_frozen()
 
         assert bins == [(1000, {"k": [3, 30]}), (2000, {"k": [2, 20]})]  # deltas
         assert series.totals["k"] == [5, 50]  # total advances as bins close
         assert frozen_totals == {}  # nothing had been published before these bins
+        assert new == [(1000, "k")]  # the series is new in the first bin it counts in
 
     def test_frozen_totals_carries_the_starting_point_across_pops(self, binned):
         """A later publish resumes from where the previous one ended.
@@ -217,14 +218,14 @@ class TestBinFreezing:
 
         series.bins[1000] = {"k": [3, 30]}
         series.freeze(1000)
-        bins, frozen_totals = series.pop_frozen()
-        assert (bins, frozen_totals) == ([(1000, {"k": [3, 30]})], {})
+        assert series.pop_frozen() == ([(1000, {"k": [3, 30]})], {}, [(1000, "k")])
 
         series.bins[2000] = {"k": [2, 20]}
         series.freeze(2000)
-        bins, frozen_totals = series.pop_frozen()
+        bins, frozen_totals, new = series.pop_frozen()
         assert bins == [(2000, {"k": [2, 20]})]
         assert frozen_totals == {"k": [3, 30]}  # resumes from the first publish
+        assert new == []  # new only once
 
     def test_frozen_totals_is_detached_from_the_series_total(self, binned):
         """The publish-time accumulator must not alias series.totals.
@@ -240,14 +241,25 @@ class TestBinFreezing:
 
         series.bins[2000] = {"k": [1, 10]}
         series.freeze(2000)
-        _, frozen_totals = series.pop_frozen()
+        _, frozen_totals, _ = series.pop_frozen()
 
         frozen_totals["k"][0] += 99  # as __format would, while emitting
         assert series.totals["k"] == [2, 20]  # untouched
 
+    def test_new_series_are_the_keys_each_bin_adds(self, binned):
+        """A series is new in the first bin it counts in, even when older series count there too."""
+        series = binned._new_series()
+        series.bins.clear()
+        series.bins[1000] = {"a": [1, 1]}
+        series.bins[2000] = {"a": [1, 1], "b": [1, 1], "c": [1, 1]}
+
+        series.freeze(2000)
+        _, _, new = series.pop_frozen()
+        assert sorted(new) == [(1000, "a"), (2000, "b"), (2000, "c")]
+
     def test_pop_frozen_is_empty_until_something_is_frozen(self, binned):
         series = binned._new_series()
-        assert series.pop_frozen() == ([], {})
+        assert series.pop_frozen() == ([], {}, [])
 
 
 class TestInterning:
@@ -379,7 +391,8 @@ class TestKernelProcess:
             for line in collect_metrics(kernel_collector)["kernel"]
             if line.startswith(COUNT_METRIC)
         ]
-        assert counts == [1, 2]
+        # The series opens at zero one interval before its first sample.
+        assert counts == [0, 1, 2]
 
     def test_multiple_kernels_multiple_gpus(self, kernel_collector, mock_time):
         """4 dispatches across 2 GPUs and 2 kernels all go into the same bin."""
@@ -443,7 +456,7 @@ class TestKernelFormatMetrics:
         assert collect_metrics(kernel_collector, flush=False)["all"] == []
 
         metrics = collect_metrics(kernel_collector, flush=True)
-        assert len(metrics["kernel"]) == 2
+        assert len(metrics["kernel"]) == 4  # count + duration, each opened by a zero
         assert len(kernel_collector._KernelTrace__ts.bins) == 0
 
     def test_no_flush_publishes(self, kernel_collector, mock_time):
@@ -460,7 +473,7 @@ class TestKernelFormatMetrics:
         set_time(mock_time, 5 + window_s)
         metrics = collect_metrics(kernel_collector, flush=False)
 
-        assert len(metrics["kernel"]) == 2
+        assert len(metrics["kernel"]) == 4  # count + duration, each opened by a zero
         assert len(metrics["dropped"]) >= 1
 
     def test_exact_prometheus_line_format(self, kernel_collector, mock_time):
@@ -491,6 +504,27 @@ class TestKernelFormatMetrics:
         assert len(metrics["dropped"]) >= 1
         assert f"{DROPPED_METRIC}{{{LABEL_DEFAULTS}}} 2 3000" in metrics["dropped"]
 
+    def test_series_open_at_zero_once(self, kernel_collector, mock_time):
+        """A new series opens with a zero one interval before its first sample, and only once."""
+
+        def dispatch(end_s):
+            kernel_collector._KernelTrace__dispatches.append(
+                make_dispatch("0", "kernel_a", end_ns=s_to_ns(end_s), duration_ns=10)
+            )
+            kernel_collector._KernelTrace__process()
+
+        set_time(mock_time, 4)
+        dispatch(2.1)
+        set_time(mock_time, 30)  # bin 3000 is now past the hold window
+        first = collect_metrics(kernel_collector, flush=False)["kernel"]
+        assert [l.split("} ")[1] for l in first] == ["0 2000", "0 2000", "1 3000", "10 3000"]
+        assert len({l.split("} ")[0] for l in first}) == 2  # the zeros are on the value series
+
+        dispatch(29.1)
+        set_time(mock_time, 60)
+        second = collect_metrics(kernel_collector, flush=False)["kernel"]
+        assert [l.split("} ")[1] for l in second] == ["2 30000", "20 30000"]
+
     def test_multiple_calls_state_transition(self, kernel_collector, mock_time):
         """After flush=True consumes all bins, a second flush=True yields only dropped count lines."""
         dispatch = make_dispatch("0", "kernel_a", end_ns=s_to_ns(2.5), duration_ns=50)
@@ -498,7 +532,7 @@ class TestKernelFormatMetrics:
 
         set_time(mock_time, 3)
         first = collect_metrics(kernel_collector)
-        assert len(first["kernel"]) == 2
+        assert len(first["kernel"]) == 4  # count + duration, each opened by a zero
 
         set_time(mock_time, 4)
         second = collect_metrics(kernel_collector)
@@ -691,6 +725,7 @@ class TestOutOfOrderRecords:
     actually arrive.
     """
 
+    # Each series opens with a zero sample, so published counts start at 0.
     EARLY = 2.1  # -> bin 3000
     LATE = 3.1  # -> bin 4000
 
@@ -715,13 +750,13 @@ class TestOutOfOrderRecords:
 
     def test_kernel_in_order_baseline(self, kernel_collector, mock_time):
         set_time(mock_time, 4)
-        assert self._kernel_counts(kernel_collector, [self.EARLY] * 3 + [self.LATE] * 2) == [3, 5]
+        assert self._kernel_counts(kernel_collector, [self.EARLY] * 3 + [self.LATE] * 2) == [0, 3, 5]
 
     def test_kernel_inverted_within_batch(self, kernel_collector, mock_time):
         """Batch ends on a record belonging to the EARLIER bin."""
         set_time(mock_time, 4)
         order = [self.LATE, self.LATE, self.EARLY, self.EARLY, self.EARLY]
-        assert self._kernel_counts(kernel_collector, order) == [3, 5]
+        assert self._kernel_counts(kernel_collector, order) == [0, 3, 5]
 
     def test_kernel_inverted_across_batches(self, kernel_collector, mock_time):
         """A later batch carrying earlier timestamps; sorting cannot fix this."""
@@ -731,14 +766,14 @@ class TestOutOfOrderRecords:
                 make_dispatch("0", "kernel_a", end_ns=s_to_ns(end_s), duration_ns=10)
             )
         kernel_collector._KernelTrace__process()
-        assert self._kernel_counts(kernel_collector, [self.EARLY] * 3) == [3, 5]
+        assert self._kernel_counts(kernel_collector, [self.EARLY] * 3) == [0, 3, 5]
 
     @pytest.mark.parametrize("seed", [0, 1, 2, 3, 4])
     def test_kernel_permutation_invariant(self, kernel_collector, mock_time, seed):
         set_time(mock_time, 4)
         order = [self.EARLY] * 3 + [self.LATE] * 2
         random.Random(seed).shuffle(order)
-        assert self._kernel_counts(kernel_collector, order) == [3, 5]
+        assert self._kernel_counts(kernel_collector, order) == [0, 3, 5]
 
     # RCCL stages records the same way and had the same defect. Both of its
     # series are covered: they accumulate independently.
@@ -759,25 +794,25 @@ class TestOutOfOrderRecords:
     def test_rccl_collective_in_order_baseline(self, rccl_collector, mock_time, flask_app):
         set_time(mock_time, 4)
         order = [self.EARLY] * 3 + [self.LATE] * 2
-        assert self._rccl_counts(rccl_collector, flask_app, order, "omnistat_rccl_collective_count") == [3, 5]
+        assert self._rccl_counts(rccl_collector, flask_app, order, "omnistat_rccl_collective_count") == [0, 3, 5]
 
     def test_rccl_collective_inverted_within_batch(self, rccl_collector, mock_time, flask_app):
         set_time(mock_time, 4)
         order = [self.LATE, self.LATE, self.EARLY, self.EARLY, self.EARLY]
-        assert self._rccl_counts(rccl_collector, flask_app, order, "omnistat_rccl_collective_count") == [3, 5]
+        assert self._rccl_counts(rccl_collector, flask_app, order, "omnistat_rccl_collective_count") == [0, 3, 5]
 
     @pytest.mark.parametrize("seed", [0, 1, 2, 3, 4])
     def test_rccl_collective_permutation_invariant(self, rccl_collector, mock_time, flask_app, seed):
         set_time(mock_time, 4)
         order = [self.EARLY] * 3 + [self.LATE] * 2
         random.Random(seed).shuffle(order)
-        assert self._rccl_counts(rccl_collector, flask_app, order, "omnistat_rccl_collective_count") == [3, 5]
+        assert self._rccl_counts(rccl_collector, flask_app, order, "omnistat_rccl_collective_count") == [0, 3, 5]
 
     def test_rccl_comm_inverted_within_batch(self, rccl_collector, mock_time, flask_app):
         """The comm series accumulates duration, so inversion showed up there too."""
         set_time(mock_time, 4)
         order = [self.LATE, self.EARLY, self.EARLY]
-        assert self._comm_durations(rccl_collector, flask_app, order) == [200, 300]
+        assert self._comm_durations(rccl_collector, flask_app, order) == [0, 200, 300]
 
 
 class TestRcclBucketing:
@@ -1063,6 +1098,31 @@ class TestRcclFormatMetrics:
             'datatype="float32",size_bucket="4K",comm_size="unknown"} 1 3000' % LABEL_DEFAULTS
         )
         assert any(l == expected for l in lines), [l for l in lines if "collective_count" in l]
+
+    def test_series_open_at_zero(self, rccl_collector, mock_time, flask_app):
+        """Every RCCL series opens at zero, on its own labels, one interval before its first value."""
+        rows = [coll(0, "ncclAllReduce", 1024, DT_F32, 111, s_to_ns(2))]
+        comms = [[0, "ncclCommInitRank", 111, 2, s_to_ns(2), s_to_ns(2) + 50]]
+        post(rccl_collector, flask_app, payload(collectives=rows, comms=comms))
+        set_time(mock_time, 3)
+        lines = [l for l in metric_lines(rccl_collector) if "late_records" not in l]
+
+        coll_labels = (
+            f'{LABEL_DEFAULTS},card="0",collective="AllReduce",datatype="float32",size_bucket="4K",comm_size="2"'
+        )
+        comm_labels = f'{LABEL_DEFAULTS},card="0",nranks="2"'
+        assert sorted(lines) == sorted(
+            [
+                f"omnistat_rccl_collective_count{{{coll_labels}}} 0 2000",
+                f"omnistat_rccl_collective_count{{{coll_labels}}} 1 3000",
+                f"omnistat_rccl_collective_total_bytes{{{coll_labels}}} 0 2000",
+                f"omnistat_rccl_collective_total_bytes{{{coll_labels}}} 4096 3000",
+                f"omnistat_rccl_comm_created_count{{{comm_labels}}} 0 2000",
+                f"omnistat_rccl_comm_created_count{{{comm_labels}}} 1 3000",
+                f"omnistat_rccl_comm_init_total_duration_ns{{{comm_labels}}} 0 2000",
+                f"omnistat_rccl_comm_init_total_duration_ns{{{comm_labels}}} 50 3000",
+            ]
+        )
 
 
 class TestRcclThreadSafety:

@@ -78,8 +78,8 @@ class KernelTrace(BinnedTraceCollector):
     def formatMetrics(self, label_defaults, flush=False):
         last_bin = self.__process()
         self.__ts.freeze(self._cutoff(last_bin, flush))
-        frozen_bins, frozen_totals = self.__ts.pop_frozen()
-        return self.__format(frozen_bins, frozen_totals, label_defaults)
+        frozen_bins, frozen_totals, new_series = self.__ts.pop_frozen()
+        return self.__format(frozen_bins, frozen_totals, new_series, label_defaults)
 
     def __process(self):
         """Process pending dispatches and update time-series bins
@@ -122,7 +122,16 @@ class KernelTrace(BinnedTraceCollector):
 
         return last_bin
 
-    def __format(self, bins, running_totals, label_defaults):
+    def __format(self, bins, running_totals, new_series, label_defaults):
+        # New series open at zero one interval before their first sample, so
+        # consumers see the first interval's count.
+        for interval_bin, (gpu_id, name) in new_series:
+            start = interval_bin - self._interval_ms
+            yield f'omnistat_kernel_dispatch_count{{{label_defaults},card="{gpu_id}",kernel="{name}"}} 0 {start}'.encode()
+            yield b"\n"
+            yield f'omnistat_kernel_total_duration_ns{{{label_defaults},card="{gpu_id}",kernel="{name}"}} 0 {start}'.encode()
+            yield b"\n"
+
         # Bins hold per-interval counts; the cumulative value is formed here, in
         # bin order. running_totals is this generator's private copy, so mutating
         # it as we emit is safe while the sampling thread advances series.totals.
