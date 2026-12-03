@@ -229,11 +229,17 @@ class TestKernelTrace:
         run_kernel_trace_pipeline(trace)
 
         labels = trace.query_labels(0, "kernel_a")
-        for i in range(trace.num_intervals):
+        # Start at -1: the edge before the first bin, where a series that
+        # counts in bin 0 opens at zero.
+        for i in range(-1, trace.num_intervals):
             timestamp = trace.bin_timestamp_ms(i)
-            if i < expected_bin:
+            if i < expected_bin - 1:
                 assert query_at(METRIC_COUNT, labels, timestamp) is None
                 assert query_at(METRIC_DURATION, labels, timestamp) is None
+            elif i == expected_bin - 1:
+                # The series opens at zero one interval before its first count.
+                assert query_at(METRIC_COUNT, labels, timestamp) == 0
+                assert query_at(METRIC_DURATION, labels, timestamp) == 0
             else:
                 # Cumulative counters: value persists at and after expected_bin
                 assert query_at(METRIC_COUNT, labels, timestamp) == 1

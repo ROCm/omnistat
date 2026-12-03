@@ -39,6 +39,7 @@ kernel buffer watermark fires first and the lag is far smaller.
 
 import time
 from collections import OrderedDict, defaultdict
+from itertools import islice
 
 from omnistat.collector_endpoint_base import EndpointCollector
 
@@ -69,11 +70,13 @@ class BinSeries:
         # is what keeps the published counters monotonic.
         self.totals = _counters()
 
-        # Staged for the next push; pop_frozen() hands both over and resets them.
+        # Staged for the next push; pop_frozen() hands them over and resets them.
         # - Bins frozen since the last push, [(bin, {key: [count, value]})].
         # - Totals as they stood before those bins froze, {key: [count, value]}.
+        # - Series first counted in those bins, [(bin, key)].
         self.frozen_bins = []
         self.frozen_totals = _counters()
+        self.frozen_new = []
 
     def freeze(self, cutoff_bin):
         """Freeze every bin at or below cutoff_bin.
@@ -97,6 +100,7 @@ class BinSeries:
             # Popping advances the first bin, so a record arriving late for it
             # is rejected rather than landing in a bin already counted.
             interval_bin, values = self.bins.popitem(last=False)
+            known = len(self.totals)
 
             # Totals move now, not at push time: a failed push then costs the
             # samples but not the count.
@@ -107,16 +111,23 @@ class BinSeries:
 
             self.frozen_bins.append((interval_bin, values))
 
+            # Keys are only ever added to totals, at the end, so the ones this
+            # bin added are its last ones: the series first counted here.
+            added = len(self.totals) - known
+            if added:
+                self.frozen_new.extend((interval_bin, key) for key in islice(reversed(self.totals), added))
+
     def pop_frozen(self):
-        """Hand one push the frozen work, as (frozen_bins, frozen_totals).
+        """Hand one push the frozen work, as (frozen_bins, frozen_totals, frozen_new).
 
         Frozen here, running at the caller: the push-thread generator advances
-        its copy as it emits. Both are swapped for fresh empties rather than
+        its copy as it emits. All three are swapped for fresh empties rather than
         cleared, so the series keeps no reference to what it handed over.
         """
         frozen_bins, self.frozen_bins = self.frozen_bins, []
         frozen_totals, self.frozen_totals = self.frozen_totals, _counters()
-        return frozen_bins, frozen_totals
+        frozen_new, self.frozen_new = self.frozen_new, []
+        return frozen_bins, frozen_totals, frozen_new
 
 
 class BinnedTraceCollector(EndpointCollector):
