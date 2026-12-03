@@ -142,6 +142,7 @@ class BinnedTraceCollector(EndpointCollector):
         # retained series. Both collectors count this the same way; they differ
         # only in the metric name they publish it under.
         self._late_records = 0
+        self._late_opened = False
 
         # Interned label strings. Kernel names in particular can exceed 600
         # bytes and repeat across every dispatch, so keys and yielded tuples
@@ -154,6 +155,13 @@ class BinnedTraceCollector(EndpointCollector):
             self._strings[s] = s
             ref = s
         return ref
+
+    def _late_opening(self, frozen_bins):
+        """Timestamp for the late-records counter's opening zero, in the first push only."""
+        if self._late_opened or not frozen_bins:
+            return None
+        self._late_opened = True
+        return frozen_bins[0][0] - self._interval_ms
 
     def _new_series(self):
         """An empty bin series, seeded with the current bin."""

@@ -217,7 +217,7 @@ class TestKernelTraceCollector:
         # ~1.5s across 0.5s bins should produce approximately 3 bins. Allowing
         # some extra bins related for server startup, which can be
         # inconsistent in some testing environments.
-        num_bins = len(next(iter(metrics[METRIC_KERNEL_DROPPED].values())))
+        num_bins = len(next(iter(metrics[METRIC_KERNEL_DROPPED].values()))) - 1  # minus the opening zero
         assert 3 <= num_bins <= 9
 
     @requires_tracing
