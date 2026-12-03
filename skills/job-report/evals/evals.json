@@ -21,10 +21,10 @@
       "prompt": "I exported Omnistat CSVs with omnistat-query --export for job 731. Summarize the job's power, temperature, and utilization."
     },
     {
-      "id": "omnistat-report-not-why",
+      "id": "omnistat-report-not-alert",
       "skill_should_trigger": false,
-      "note": "Explaining a slowdown is job-analysis; job-report only reports what happened.",
-      "prompt": "Job 4421 ran 30% slower than last week's run of the same input. Use the Omnistat data to figure out why."
+      "note": "Alerting on live telemetry, not reporting on a finished job; no Omnistat skill covers it.",
+      "prompt": "Write a Prometheus alerting rule that fires when Omnistat reports any GPU above 95 °C."
     },
     {
       "id": "omnistat-report-not-grafana",
