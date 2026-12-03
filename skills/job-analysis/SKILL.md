@@ -62,7 +62,7 @@ SCRATCH=$(mktemp -d /tmp/omnistat-inspect-XXXXXX)
 echo "Cache directory: $SCRATCH/cache"
 
 # 2. Set the TSDB URL (VictoriaMetrics or Prometheus)
-TSDB_URL="http://localhost:8428"
+TSDB_URL="http://localhost:9090"   # the port the database is served on
 
 # 3. Verify connectivity and discover available jobs
 omnistat-inspect --tsdb-url $TSDB_URL db info
