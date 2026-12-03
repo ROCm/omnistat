@@ -21,22 +21,37 @@
       "prompt": "GPU utilization in our MI300X job keeps dipping mid-run. Omnistat was running; is it thermal throttling, the network, or something else?"
     },
     {
+      "id": "omnistat-analysis-open-db-start",
+      "skill_should_trigger": true,
+      "prompt": "I have the Omnistat database directory from a user-mode job in ./omnistat_db_7781. Start VictoriaMetrics on it so I can query it."
+    },
+    {
+      "id": "omnistat-analysis-open-db-reload",
+      "skill_should_trigger": true,
+      "prompt": "My job finished last week and I moved its Omnistat database to /scratch/omnistat/job_7781. How do I load it again so I can look at the metrics?"
+    },
+    {
+      "id": "omnistat-analysis-open-db-port-busy",
+      "skill_should_trigger": true,
+      "prompt": "VictoriaMetrics won't start on my old Omnistat database; it says the port is already in use. Help me get it running."
+    },
+    {
       "id": "omnistat-analysis-not-summary",
       "skill_should_trigger": false,
       "note": "A factual snapshot with no diagnosis is job-report.",
       "prompt": "Give me a summary report of job 4421 from the Omnistat data in ./omnistat_export: GPU utilization, energy, and any hardware health issues."
     },
     {
-      "id": "omnistat-analysis-not-open-db",
-      "skill_should_trigger": false,
-      "note": "Making a database queryable is open-database.",
-      "prompt": "I have an Omnistat data_prom directory from a user-mode job. Start VictoriaMetrics on it so I can query it."
-    },
-    {
       "id": "omnistat-analysis-not-collect",
       "skill_should_trigger": false,
       "note": "Configuring collection for a future job; nothing to analyze yet.",
       "prompt": "How do I turn on RCCL tracing in Omnistat for my next SLURM job?"
+    },
+    {
+      "id": "omnistat-analysis-not-system-mode",
+      "skill_should_trigger": false,
+      "note": "A system-mode deployment, not opening a user-mode database.",
+      "prompt": "Set up Omnistat in system mode with Prometheus and Grafana for our whole cluster."
     }
   ]
 }
