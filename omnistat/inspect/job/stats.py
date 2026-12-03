@@ -468,12 +468,9 @@ class Stats(Module):
     def _rccl_communicators(comm_created: dict, init: dict) -> dict | None:
         """Communicator-creation rollup, or ``None`` when nothing was traced.
 
-        ``created`` can be 0 beside a nonzero init duration: the two metrics are
-        emitted on different schedules by ``collector_trace_rccl``, so the
-        creation series can lose single-sample keys that the init series keeps
-        (see :func:`compute.per_key_increase`). The mean is then ``None`` rather
-        than 0.0, which would read as instantaneous creation, and zero-delta
-        rows are dropped from ``by_nranks`` for the same reason.
+        With no creations counted the mean is ``None`` rather than 0.0, which
+        would read as instantaneous creation; rows with no creations are dropped
+        from ``by_nranks``.
         """
         if not comm_created and not init:
             return None
