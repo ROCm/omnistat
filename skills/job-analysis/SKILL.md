@@ -1,7 +1,11 @@
 ---
 name: job-analysis
-description: Analyze an HPC job from an Omnistat database using hypothesis-driven exploration, driven by the omnistat-inspect tool. Use this to diagnose why a job behaved as it did — performance bottlenecks, hardware issues, anomalies, or comparing a degraded job against a healthy baseline. For a plain factual snapshot without investigation, use job-report instead.
+description: Analyze an HPC job from an Omnistat database using hypothesis-driven exploration, driven by the omnistat-inspect tool. Use this to diagnose why a job behaved as it did — performance bottlenecks, hardware issues, anomalies, or comparing a degraded job against a healthy baseline. For a plain factual snapshot without investigation, use job-report instead. Also use this to open an archived Omnistat database directory for querying.
 allowedPrompts:
+  - tool: Bash
+    prompt: check for running victoriametrics
+  - tool: Bash
+    prompt: start victoriametrics
   - tool: Bash
     prompt: run omnistat-inspect commands
   - tool: Bash
@@ -45,7 +49,7 @@ Pass the same `--cache-dir` on every call so discovery runs once and later calls
 ## Prerequisites
 
 1. **Data source** — one of:
-   - **VictoriaMetrics running** with the Omnistat database loaded (use the `open-database` skill if needed), OR
+   - **VictoriaMetrics serving the Omnistat database**. Given only the database directory (the run's `victoria_datadir`, containing `data/` and `indexdb/`), open it as in [reference/database.md](reference/database.md): reuse a VictoriaMetrics already serving that directory; otherwise start one on port 9090 if it is free, else 8428 or another free port, always with `-retentionPeriod=100y` (the one-month default deletes older data). Never stop an instance you did not start. OR
    - **CSV exports** from `omnistat-query --export` (no TSDB required)
 2. **Omnistat installed** in the active Python environment, which provides `omnistat-inspect`: the latest release with `pip install --extra-index-url https://stable.repo.amd.com/rocm/extras/omnistat/whl-next/ omnistat`, or `pip install .` from a git checkout (see the user-mode installation guide at https://rocm.github.io/omnistat/). Confirm with `which omnistat-inspect`.
 3. **Job ID(s)** to analyze (discover available jobs with `omnistat-inspect --tsdb-url $TSDB_URL db info`; a CSV export usually lists none, see CSV Mode)
