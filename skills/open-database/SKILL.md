@@ -40,12 +40,12 @@ When helping a user load a database, follow these steps:
 
 1. **Identify the database path**: Ask the user for the path, or help them find it by exploring the filesystem
 2. **Validate the database structure**: Check that the path contains the expected subdirectories (`data/`, `cache/`, `indexdb/`, etc.)
-3. **Check for running VictoriaMetrics instances**: Detect and stop any existing instances to avoid port conflicts
-4. **Check port availability**: If port 8428 is in use by another process, use port 8429 (or another available port)
+3. **Check for running VictoriaMetrics instances**: Reuse one that already serves this database. Never stop an instance you did not start: port 9090 may belong to a live `omnistat-usermode` server
+4. **Choose a port**: 9090 if it is free, otherwise 8428 or another free port (see Port Selection)
 5. **Download VictoriaMetrics** (if not already available): Get the latest binary release
 6. **Start VictoriaMetrics**: Launch with the correct parameters, especially `-retentionPeriod=100y`
 7. **Verify the database loaded**: Confirm VictoriaMetrics is running and can return data
-8. **Inform the user**: Let them know the database is ready for queries at the appropriate URL (e.g., `http://localhost:8428` or the alternative port)
+8. **Inform the user**: Give the URL (`http://localhost:<port>`) and, on a port other than 9090, how to point Omnistat's tools at it (see Port Selection)
 
 ## Database Structure
 
@@ -76,27 +76,29 @@ ps aux | grep victoria-metrics-prod | grep -v grep
 # Check for Docker containers
 docker ps -a --filter "ancestor=victoriametrics/victoria-metrics" --format "table {{.ID}}\t{{.Names}}\t{{.Status}}\t{{.Ports}}"
 
-# Check if port 8428 is in use
-lsof -i :8428
+# Check what is listening on the two usual ports
+lsof -i :9090 -i :8428
 ```
 
-If an instance is running, stop it before proceeding:
-- **Native binary**: `pkill -f victoria-metrics-prod` or `kill $(cat victoria.pid)`
-- **Docker**: `docker stop victoria-metrics && docker rm victoria-metrics`
+If an instance already serves this database (its `-storageDataPath` is the same directory), reuse it on its port rather than starting another: VictoriaMetrics locks its data directory, so a second instance on the same directory fails to start. Stop only an instance you started yourself, by its saved PID or container name (`kill $(cat victoria.pid)`, `docker stop victoria-metrics`). Leave any other instance running and choose a free port instead.
 
 **Note:** Never use `sudo kill` on Docker containers - always use `docker stop`.
 
 ### Port Selection
 
-If port 8428 is in use by another process (not VictoriaMetrics), use an alternative port like 8429:
+Use **9090** when it is free. It is the port `omnistat-usermode` serves on and the default `prometheus_url` in Omnistat's configuration, so `omnistat-query`, which has no URL option, works against it with no extra configuration. Otherwise use **8428**, VictoriaMetrics' own default, or any other free port.
 
 ```bash
-# Check what's using port 8428
-lsof -i :8428
-
-# If it's not VictoriaMetrics and you can't stop it, use port 8429 instead
-# (adjust the -httpListenAddr parameter when starting VictoriaMetrics)
+PORT=9090   # or 8428, or another free port
 ```
+
+On a port other than 9090, point Omnistat's tools at it explicitly:
+- `omnistat-inspect --tsdb-url http://localhost:$PORT ...`
+- `omnistat-query --configfile query.cfg ...`, where `query.cfg` contains:
+  ```ini
+  [omnistat.query]
+  prometheus_url = http://localhost:<port>
+  ```
 
 ## Option 1: Using VictoriaMetrics Binary (Recommended)
 
@@ -133,7 +135,7 @@ Alternatively, check the [VictoriaMetrics releases page](https://github.com/Vict
 ```bash
 ./victoria-metrics-prod \
   -storageDataPath=/path/to/omnistat/database \
-  -httpListenAddr=0.0.0.0:8428 \
+  -httpListenAddr=0.0.0.0:$PORT \
   -retentionPeriod=100y \
   -search.disableCache \
   -search.latencyOffset=0 \
@@ -147,7 +149,7 @@ The binary will run in the foreground. To run in the background:
 ```bash
 nohup ./victoria-metrics-prod \
   -storageDataPath=/path/to/omnistat/database \
-  -httpListenAddr=0.0.0.0:8428 \
+  -httpListenAddr=0.0.0.0:$PORT \
   -retentionPeriod=100y \
   -search.disableCache \
   -search.latencyOffset=0 \
@@ -161,7 +163,7 @@ echo $! > victoria.pid
 ### Key Parameters Explained
 
 - `-storageDataPath=/path/to/database`: Points to the database **root directory** - VictoriaMetrics will automatically find the data in subdirectories
-- `-httpListenAddr=0.0.0.0:8428`: Exposes the query API on port 8428
+- `-httpListenAddr=0.0.0.0:$PORT`: Exposes the query API on the chosen port (see Port Selection)
 - `-retentionPeriod=100y`: **CRITICAL** - Keeps data for 100 years to prevent automatic deletion of historical data (default is only 1 month)
 - `-search.disableCache`: Ensures fresh data reads (useful for exploring)
 - `-search.latencyOffset=0`: No artificial latency for queries
@@ -170,8 +172,8 @@ echo $! > victoria.pid
 ### Access the Database
 
 Once running, you can:
-1. Query VictoriaMetrics directly via HTTP API at `http://localhost:8428`
-2. Use Omnistat's query tools pointing to `http://localhost:8428`
+1. Query VictoriaMetrics directly via HTTP API at `http://localhost:$PORT`
+2. Use Omnistat's query tools against it (see Port Selection)
 3. Connect Grafana to VictoriaMetrics for visualization
 
 ### Verify the Database Loaded
@@ -182,14 +184,14 @@ Use **only curl** to verify data is present:
 
 ```bash
 # 1. Check if VictoriaMetrics is responding
-curl -s "http://localhost:8428/api/v1/status/tsdb" | head -c 200
+curl -s "http://localhost:$PORT/api/v1/status/tsdb" | head -c 200
 
 # 2. List available metric names with a wide historical time range
 # Use Unix timestamps: start=1577836800 (2020-01-01) to end=1893456000 (2030-01-01)
-curl -s 'http://localhost:8428/api/v1/label/__name__/values?start=1577836800&end=1893456000'
+curl -s "http://localhost:$PORT/api/v1/label/__name__/values?start=1577836800&end=1893456000"
 
 # 3. List available job IDs (confirms job data is present)
-curl -s 'http://localhost:8428/api/v1/label/jobid/values?start=1577836800&end=1893456000'
+curl -s "http://localhost:$PORT/api/v1/label/jobid/values?start=1577836800&end=1893456000"
 ```
 
 **Expected results:**
@@ -207,10 +209,9 @@ If running in background:
 ```bash
 # Using the saved PID
 kill $(cat victoria.pid)
-
-# Or find and kill the process
-pkill -f victoria-metrics-prod
 ```
+
+Do not use `pkill -f victoria-metrics-prod`: it also stops every other VictoriaMetrics on the node, including a running Omnistat server.
 
 ## Option 2: Using VictoriaMetrics Docker Image
 
@@ -223,7 +224,7 @@ If you prefer to use Docker:
 docker ps -a --filter "ancestor=victoriametrics/victoria-metrics"
 ```
 
-If a container exists, stop and remove it:
+If a `victoria-metrics` container from an earlier session exists, stop and remove it:
 ```bash
 docker stop victoria-metrics
 docker rm victoria-metrics
@@ -234,7 +235,7 @@ docker rm victoria-metrics
 ```bash
 docker run -d \
   --name victoria-metrics \
-  -p 8428:8428 \
+  -p $PORT:8428 \
   -v /path/to/omnistat/database:/data:rw \
   victoriametrics/victoria-metrics \
   -storageDataPath=/data \
@@ -269,8 +270,10 @@ Once VictoriaMetrics is running with your database loaded, you can use `omnistat
 
 ```bash
 # Generate a report card for a specific job
-omnistat-inspect --tsdb-url http://localhost:8428 job <job_id> report
+omnistat-inspect --tsdb-url http://localhost:$PORT job <job_id> report
 ```
+
+`omnistat-query --job <job_id>` reads the database on 9090 by default; on another port, pass it a config file (see Port Selection).
 
 Refer to the `omnistat-inspect` documentation for more advanced usage.
 
@@ -287,26 +290,9 @@ Refer to the `omnistat-inspect` documentation for more advanced usage.
 - Check for existing instances (see "Checking for Existing VictoriaMetrics Instances" above)
 - Ensure you have read/write permissions on the database directory
 
-### Port 8428 is already in use
+### The port is already in use
 
-If port 8428 is occupied by another process (not VictoriaMetrics), use an alternative port:
-
-```bash
-# Binary: use a different port
-./victoria-metrics-prod \
-  -storageDataPath=/path/to/database \
-  -httpListenAddr=0.0.0.0:8429 \
-  -retentionPeriod=100y \
-  ...
-
-# Docker: map to a different host port
-docker run -d \
-  --name victoria-metrics \
-  -p 8429:8428 \
-  ...
-```
-
-Then use `http://localhost:8429` instead of `http://localhost:8428` for queries.
+Leave whatever holds the port running and set `PORT` to a free one (see Port Selection): the binary takes it in `-httpListenAddr`, and Docker maps it with `-p $PORT:8428`. Then use `http://localhost:$PORT` for queries.
 
 ### No data returned from queries
 - Confirm VictoriaMetrics is pointing to the correct **root database directory** (not the `data/` subdirectory)

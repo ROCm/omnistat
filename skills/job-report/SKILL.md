@@ -47,7 +47,7 @@ SCRATCH=$(mktemp -d /tmp/omnistat-report-XXXXXX)
 echo "Scratch directory: $SCRATCH"
 
 # 2a. TSDB mode
-TSDB_URL="http://localhost:8428"
+TSDB_URL="http://localhost:9090"   # the port the database is served on
 omnistat-inspect --tsdb-url $TSDB_URL job JOBID report > $SCRATCH/report.json
 
 # 2b. CSV mode (alternative)
