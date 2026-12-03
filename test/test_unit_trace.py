@@ -504,6 +504,18 @@ class TestKernelFormatMetrics:
         assert len(metrics["dropped"]) >= 1
         assert f"{DROPPED_METRIC}{{{LABEL_DEFAULTS}}} 2 3000" in metrics["dropped"]
 
+    def test_late_records_open_at_zero_once(self, kernel_collector, mock_time):
+        """The first push opens the late-records counter at zero; later pushes do not."""
+        kernel_collector._KernelTrace__dispatches.append(make_dispatch("0", "kernel_b", s_to_ns(0.5), 20))
+
+        set_time(mock_time, 3)
+        first = collect_metrics(kernel_collector)["dropped"]
+        assert [l.split("} ")[1] for l in first] == ["0 1000", "1 2000", "1 3000", "1 4000"]
+
+        set_time(mock_time, 5)
+        second = collect_metrics(kernel_collector)["dropped"]
+        assert [l.split("} ")[1] for l in second] == ["1 6000"]
+
     def test_series_open_at_zero_once(self, kernel_collector, mock_time):
         """A new series opens with a zero one interval before its first sample, and only once."""
 
@@ -1057,6 +1069,19 @@ class TestRcclLateRecords:
 
         lines = metric_lines(rccl_collector)
         assert any(l.startswith("omnistat_rccl_late_records{") for l in lines)
+
+    def test_late_records_open_at_zero_once(self, rccl_collector, mock_time, flask_app):
+        """The first push opens the late-records counter at zero; later pushes do not."""
+        rows = [coll(0, "ncclAllReduce", 1024, DT_F32, 111, s_to_ns(0.5))]
+        post(rccl_collector, flask_app, collectives_payload(rows))
+
+        set_time(mock_time, 3)
+        first = [l for l in metric_lines(rccl_collector) if "late_records" in l]
+        assert [l.split("} ")[1] for l in first] == ["0 1000", "1 2000", "1 3000", "1 4000"]
+
+        set_time(mock_time, 5)
+        second = [l for l in metric_lines(rccl_collector) if "late_records" in l]
+        assert [l.split("} ")[1] for l in second] == ["1 6000"]
 
 
 class TestRcclFormatMetrics:
