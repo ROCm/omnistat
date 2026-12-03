@@ -22,11 +22,9 @@ natural-language prompts.
 
 The skills are markdown playbooks (`SKILL.md`) that guide an agent through
 loading, summarizing, or analyzing collected telemetry from an Omnistat data
-source, using shell commands and Omnistat's tooling. Three skills are
+source, using shell commands and Omnistat's tooling. Two skills are
 available:
 
-- **open-database**: load an Omnistat database with VictoriaMetrics so it can
-  be queried, then verify the data is present and ready.
 - **job-report**: produce a one-shot *report card* describing what a
   job did: global statistics, energy, health findings, and data quality. It can
   also flag statistically significant differences between GPUs or nodes (spatial
@@ -37,7 +35,12 @@ available:
   behaved as it did: performance bottlenecks, stragglers, hardware/health
   issues, or comparing a degraded job against a healthy baseline. Unlike the
   report, it also works along the time axis, describing what happened over the
-  course of the run and using those temporal patterns as evidence.
+  course of the run and using those temporal patterns as evidence. It also
+  handles requests to open an archived database for querying.
+
+Both skills open an archived Omnistat database directory themselves: they start
+VictoriaMetrics on it, or reuse one already serving it, before running any
+analysis.
 
 A common workflow is to run **job-report** first for the snapshot, then reach
 for **job-analysis** when something looks off. The job-analysis skill also
@@ -55,9 +58,9 @@ Before invoking a skill, ensure the following are in place:
 1. **A Python environment with omnistat installed**, providing the
    `omnistat-inspect` command. See the [user-mode
    installation](user-mode/user-install.md) guide.
-2. **A data source**, either a running VictoriaMetrics instance with the
-   Omnistat database loaded (the **open-database** skill automates this), or
-   CSV exports produced by `omnistat-query --export`.
+2. **A data source**: an Omnistat database directory (the skills start
+   VictoriaMetrics on it), a VictoriaMetrics instance already serving it, or CSV
+   exports produced by `omnistat-query --export`.
 3. **The Omnistat skills**, obtained from a checkout of the [source
    repository](https://github.com/ROCm/omnistat) and enabled for your agent
    (see *Enabling the skills with an agent* below).
@@ -75,9 +78,8 @@ repository checkout:
 
 ```
 <agent-skills-dir>/
-├── open-database -> <omnistat-dir>/skills/open-database
-├── job-report    -> <omnistat-dir>/skills/job-report
-└── job-analysis  -> <omnistat-dir>/skills/job-analysis
+├── job-report   -> <omnistat-dir>/skills/job-report
+└── job-analysis -> <omnistat-dir>/skills/job-analysis
 ```
 
 Here `<omnistat-dir>` is your Omnistat repository checkout, which contains the
@@ -127,10 +129,10 @@ commands to run, and the user only supplies the natural-language request.
 > **You:** *"Open the database at `/scratch/omnistat/run-2026-05-17` and give me a
 > report card for job 44092."*
 
-The agent uses the **open-database** skill to launch VictoriaMetrics against
-the database directory, verifies the job is present, then applies the
-**job-report** skill. Under the hood it makes a single `omnistat-inspect` call
-and renders the JSON output into a report card summarizing what the job did.
+The agent applies the **job-report** skill: it launches VictoriaMetrics against
+the database directory and verifies the job is present, then makes a single
+`omnistat-inspect` call and renders the JSON output into a report card
+summarizing what the job did.
 For example:
 
 ```text

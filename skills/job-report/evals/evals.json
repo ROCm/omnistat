@@ -27,10 +27,10 @@
       "prompt": "Job 4421 ran 30% slower than last week's run of the same input. Use the Omnistat data to figure out why."
     },
     {
-      "id": "omnistat-report-not-open-db",
+      "id": "omnistat-report-not-grafana",
       "skill_should_trigger": false,
-      "note": "Making a database queryable is open-database.",
-      "prompt": "I have an Omnistat data_prom directory from a user-mode job. Start VictoriaMetrics on it so I can query it."
+      "note": "Building a dashboard panel, not reporting on a job; no Omnistat skill covers it.",
+      "prompt": "How do I add a Grafana panel for Omnistat's GPU power metric to our cluster dashboard?"
     },
     {
       "id": "omnistat-report-not-collect",
