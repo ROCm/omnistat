@@ -47,7 +47,7 @@ Pass the same `--cache-dir` on every call so discovery runs once and later calls
 1. **Data source** — one of:
    - **VictoriaMetrics running** with the Omnistat database loaded (use the `open-database` skill if needed), OR
    - **CSV exports** from `omnistat-query --export` (no TSDB required)
-2. **Python virtual environment activated** with omnistat installed (`pip install .` from the omnistat repo root) — this provides `omnistat-inspect`. Confirm with `which omnistat-inspect`.
+2. **Omnistat installed** in the active Python environment, which provides `omnistat-inspect`: the latest release with `pip install --extra-index-url https://stable.repo.amd.com/rocm/extras/omnistat/whl-next/ omnistat`, or `pip install .` from a git checkout (see the user-mode installation guide at https://rocm.github.io/omnistat/). Confirm with `which omnistat-inspect`.
 3. **Job ID(s)** to analyze (discover available jobs with `omnistat-inspect --tsdb-url $TSDB_URL db info`; a CSV export usually lists none, see CSV Mode)
 
 ## Setup
