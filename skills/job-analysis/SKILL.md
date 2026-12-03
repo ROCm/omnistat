@@ -49,7 +49,7 @@ Pass the same `--cache-dir` on every call so discovery runs once and later calls
 ## Prerequisites
 
 1. **Data source** — one of:
-   - **VictoriaMetrics serving the Omnistat database**. Given only the database directory (the run's `victoria_datadir`, containing `data/` and `indexdb/`), open it as in [reference/database.md](reference/database.md): reuse a VictoriaMetrics already serving that directory; otherwise start one on port 9090 if it is free, else 8428 or another free port, always with `-retentionPeriod=100y` (the one-month default deletes older data). Never stop an instance you did not start. OR
+   - **VictoriaMetrics serving the Omnistat database**. Given only the database directory (the run's `victoria_datadir`, containing `data/`), open it as in [reference/database.md](reference/database.md): reuse a VictoriaMetrics already serving that directory; otherwise start one on port 9090 if it is free, else 8428 or another free port, always with `-retentionPeriod=100y` (the one-month default deletes older data). Never stop an instance you did not start. OR
    - **CSV exports** from `omnistat-query --export` (no TSDB required)
 2. **Omnistat installed** in the active Python environment, which provides `omnistat-inspect`: the latest release with `pip install --extra-index-url https://stable.repo.amd.com/rocm/extras/omnistat/whl-next/ omnistat`, or `pip install .` from a git checkout (see the user-mode installation guide at https://rocm.github.io/omnistat/). Confirm with `which omnistat-inspect`.
 3. **Job ID(s)** to analyze (discover available jobs with `omnistat-inspect --tsdb-url $TSDB_URL db info`; a CSV export usually lists none, see CSV Mode)
