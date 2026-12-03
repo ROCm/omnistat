@@ -36,10 +36,10 @@
       "prompt": "VictoriaMetrics won't start on my old Omnistat database; it says the port is already in use. Help me get it running."
     },
     {
-      "id": "omnistat-analysis-not-summary",
+      "id": "omnistat-analysis-not-dashboard",
       "skill_should_trigger": false,
-      "note": "A factual snapshot with no diagnosis is job-report.",
-      "prompt": "Give me a summary report of job 4421 from the Omnistat data in ./omnistat_export: GPU utilization, energy, and any hardware health issues."
+      "note": "Editing a dashboard, not analyzing a job; no Omnistat skill covers it.",
+      "prompt": "Change our Omnistat Grafana job dashboard so the GPU utilization panel shows per-node averages instead of one line per GPU."
     },
     {
       "id": "omnistat-analysis-not-collect",
