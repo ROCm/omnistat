@@ -29,6 +29,7 @@
 
 #include <hsa/hsa.h>
 
+#include <cstdlib>
 #include <iostream>
 #include <sstream>
 
@@ -48,6 +49,11 @@ const std::vector<std::shared_ptr<DeviceSampler>>& get_samplers() {
 // the GPU, so we need to force its initialization. HSA also needs to be initialized to set up the
 // right queues for device profiling.
 void initialize() {
+    // Keep profile queues open while sampling. The counter enablement library
+    // sets ROCPROFILER_ONDEMAND_QUEUE=1; if it is also loaded here, periodic sampling
+    // would recreate the queues on every interval.
+    setenv("ROCPROFILER_ONDEMAND_QUEUE", "0", 1);
+
     ROCPROFILER_CALL(rocprofiler_force_configure(&rocprofiler_configure), "configure rocprofiler");
     hsa_init();
 }
