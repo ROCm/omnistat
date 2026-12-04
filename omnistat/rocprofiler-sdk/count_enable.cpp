@@ -46,6 +46,7 @@
 #include <rocprofiler-sdk/rocprofiler.h>
 #include <rocprofiler-sdk/version.h>
 
+#include <cstdlib>
 #include <iostream>
 
 #ifndef ROCPROFILER_SDK_VERSION
@@ -101,6 +102,12 @@ int tool_init(rocprofiler_client_finalize_t, void*) {
                   << rocprofiler_get_status_string(status) << ")" << std::endl;
         return -1;
     }
+
+    // The service also makes ROCProfiler-SDK open an unused queue on every GPU
+    // this process can see. With many ranks per node this can exceed the GPUs'
+    // hardware queues and hang applications. On-demand mode only opens it when a
+    // context starts, which never happens here. A value set by the user is kept.
+    setenv("ROCPROFILER_ONDEMAND_QUEUE", "1", 0);
 
     // Reported unconditionally: an application that fails to load this library
     // collects no counters and reports no error, so this is the only indication
