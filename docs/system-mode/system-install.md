@@ -354,7 +354,7 @@ Note that this recipe assumes existence of a dedicated non-root user to run the 
 
 ## SLURM integration
 
-An optional info metric capability exists within Omnistat to allow collected telemetry data to be mapped to individual jobs as they're scheduled by the resource manager. Multiple options exist to implement this integration, but the recommended approach for large-scale production resources is to use prolog/epilog functionality within SLURM to expose relevant job information to the Omnistat data collector. The remaining portion of this section highlights basic steps for implementing this particular strategy.
+An optional info metric capability exists within Omnistat to allow collected telemetry data to be mapped to individual jobs as they're scheduled by the resource manager. Multiple options exist to implement this integration, but the recommended approach for large-scale production resources is to use the prolog/epilog functionality within SLURM to expose relevant job information to the Omnistat data collector. The remaining portion of this section highlights basic steps for implementing this particular strategy.
 
 The mechanism itself is not SLURM-specific. The `omnistat-rms-env` utility detects SLURM, Flux, and PBS and writes the same job metadata file in all three cases, so the only piece that differs between resource managers is the scheduler hook used to create the file at job start and remove it at job end.
 
