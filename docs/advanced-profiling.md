@@ -1,10 +1,10 @@
-# Advanced Profiling
+# Advanced profiling
 
 Omnistat supports two optional data collectors that instrument the GPU directly
 to provide more detailed performance data than the standard telemetry
 collectors:
 
-* **[Hardware counters](#hardware-counters)** sample low-level GPU performance counters (e.g. cache
+* **[Hardware counters](#hardware-counters)** sample low-level GPU performance counters (for example, cache
   traffic, cycles, memory requests, floating-point instructions) at the device level.
 * **[Tracing](#tracing)** records individual GPU work as the application issues
   it: every kernel dispatch, with its name and execution duration, and every
@@ -19,7 +19,7 @@ metric names is provided in the [Hardware
 Counters](metrics.md#hardware-counters) and [Tracing](metrics.md#tracing)
 sections of the metrics reference.
 
-|                                    | Hardware counters                                 | Tracing                               |
+| Features                           | Hardware counters                                 | Tracing                               |
 | :--------------------------------- | :------------------------------------------------ | :------------------------------------ |
 | Collector option                   | `enable_rocprofiler`                               | `enable_kernel_trace`, `enable_rccl_trace` |
 | Availability and build step        | {ref}`System-mode <optional-components>` and {ref}`user-mode <user-optional-components>` | {ref}`User-mode <user-optional-components>` only |
@@ -30,19 +30,20 @@ sections of the metrics reference.
 ## Hardware counters
 
 Omnistat samples hardware counters using ROCProfiler-SDK's *device counting*
-service. Unlike a traditional profiler, it does not attach to a specific
+service. Unlike a traditional profiler, it doesn't attach to a specific
 process or serialize kernel dispatches: it reads counter values from the GPU
 at each Omnistat sampling interval, so the overhead is that of a periodic
 register read rather than per-kernel instrumentation.
 
-The trade-off is that counters are a device-wide, time-sampled view. Values are
-not attributed to individual kernels, and on a shared node they reflect
+The trade-off is that counters are a device-wide, time-sampled view. Values aren't
+attributed to individual kernels, and on a shared node they reflect
 whatever work the GPU was doing at sampling time.
 
 ### Prerequisites
 
-1. Build and install the ROCprofiler collector extension, as described under
-   Optional component(s) for {ref}`system-mode <optional-components>` or
+1. Build and install the ROCprofiler collector extension against ROCm 6.4 or
+   later, as described under Optional component(s) for
+   {ref}`system-mode <optional-components>` or
    {ref}`user-mode <user-optional-components>`. Omnistat reports an error and
    exits if the extension is missing.
 2. Enable the collector in the Omnistat configuration file:
@@ -60,7 +61,7 @@ Reading GPU hardware counters requires performance monitoring privileges. The
 kernel grants these through either the `CAP_PERFMON` capability (or the broader
 `CAP_SYS_ADMIN`), or a permissive value of `/proc/sys/kernel/perf_event_paranoid`.
 Omnistat checks for both at collector startup and warns when neither is
-satisfied, in which case some or all counter values may be unavailable.
+satisfied, in which case some or all counter values might be unavailable.
 
 #### System-mode
 
@@ -78,13 +79,16 @@ drop-in:
    CapabilityBoundingSet=CAP_PERFMON
 ```
 
+With this capability, Omnistat enables counter collection for all applications
+on the GPU, so applications don't need to load `libomnistat_count.so`.
+
 (counter-enablement-usage)=
 #### User-mode
 
-Without administrative rights, `CAP_PERFMON` is not an option, and
+Without administrative rights, `CAP_PERFMON` isn't an option, and
 `/proc/sys/kernel/perf_event_paranoid` must instead be `2` or less. Some
 distributions ship a default of `4`, in which case a site administrator has to
-lower it (typically via a `sysctl.d` drop-in); it cannot be changed from within
+lower it (typically via a `sysctl.d` drop-in); it can't be changed from within
 a job.
 
 User-mode collection additionally requires the counter enablement library
@@ -93,7 +97,7 @@ ROCProfiler-SDK only makes a process's GPU queues visible to counter collection
 when that process has registered a counting service, and this library does
 exactly that and nothing else: it registers the service and never starts it, so
 it collects no data of its own. It also leaves the application's queues in
-place rather than replacing them, so any CU masks or queue priorities the
+place rather than replacing them, so any compute unit (CU) masks or queue priorities the
 application set are preserved.
 
 Point `ROCP_TOOL_LIBRARIES` at the library in the environment of the
@@ -124,7 +128,7 @@ sites offering several ROCm installations need one build per installation.
 (counter-profiles)=
 ### Counter profiles
 
-Which counters are collected, and how they are distributed across the GPUs in a
+Which counters are collected, and how they're distributed across the GPUs in a
 node, is described by a *profile*. The `profile` option in the
 `[omnistat.collectors.rocprofiler]` section names a profile, and the matching
 `[omnistat.collectors.rocprofiler.<profile>]` section defines it. When no
@@ -141,10 +145,10 @@ A profile section accepts two options:
   available on a given architecture, see the [ROCm
   documentation](https://rocm.docs.amd.com/en/latest/reference/gpu-arch/mi300-mi200-performance-counters.html#mi300-and-mi200-series-performance-counters).
 
-Profile problems are fatal rather than degraded: a profile section that is
-missing or omits `counters`, a `counters` value that is not valid JSON, an
-unrecognized `sampling_mode`, a set count that does not match the mode, or a
-counter name the GPU does not support all cause Omnistat to log an error and
+Profile problems are fatal rather than degraded: a profile section that's
+missing or omits `counters`, a `counters` value that isn't valid JSON, an
+unrecognized `sampling_mode`, a set count that doesn't match the mode, or a
+counter name the GPU doesn't support all cause Omnistat to log an error and
 exit with status 4, leaving the node with no telemetry at all.
 
 Multiple profiles can be defined in the same configuration file; only the one
@@ -165,16 +169,16 @@ across time.
 | `gpu-id`        | two or more            | Sets are assigned cyclically to GPU IDs, so different GPUs collect different counters.      |
 | `periodic`      | one or more            | All GPUs rotate through the sets, advancing to the next set after every sample.              |
 
-`constant` gives a complete picture on every GPU, but only for as many counters
+- `constant` gives a complete picture on every GPU, but only for as many counters
 as fit in hardware at once.
 
-`gpu-id` trades spatial uniformity for coverage: with a symmetric workload
+- `gpu-id` trades spatial uniformity for coverage: with a symmetric workload
 across GPUs, sampling different counters on different GPUs approximates
 collecting all of them everywhere. It requires at least as many GPUs per node
 as counter sets.
 
-`periodic` trades temporal resolution for coverage in the same way, and is the
-option when a workload is not symmetric across GPUs. Note that in this mode
+- `periodic` trades temporal resolution for coverage in the same way, and is the
+option when a workload isn't symmetric across GPUs. Note that in this mode
 counter values are reset at each sampling interval rather than accumulated.
 
 #### Examples
@@ -305,9 +309,9 @@ alongside `ROCP_TOOL_LIBRARIES`. The defaults are appropriate for most runs.
 | `OMNISTAT_TRACE_DISABLE_RCCL`  | `0`                | Set to `1` to force RCCL tracing off.                              |
 
 The three numeric variables expect a positive integer. A value of `0`, or one
-that is not a number, is reported as invalid and the default is used instead, so
+that isn't a number, is reported as invalid and the default is used instead, so
 setting `OMNISTAT_TRACE_MAX_INTERVAL` or `OMNISTAT_TRACE_BUFFER_SIZE` to `0`
-does not disable flushing or buffering. Parsing is otherwise lenient: trailing
+doesn't disable flushing or buffering. Parsing is otherwise lenient: trailing
 characters are ignored, so a value like `10s` is accepted as `10` without
 comment.
 
@@ -356,7 +360,7 @@ symptom is simply that one of the two data sources is silently absent.
 
 ## Older ROCm releases
 
-In ROCm versions before 10, counter collection was enabled with the
+In ROCm 7.2.x and earlier, user-mode counter collection was enabled with the
 ROCProfiler v1 tool library rather than `libomnistat_count.so`:
 
 ```shell
@@ -364,7 +368,8 @@ export HSA_TOOLS_LIB=/opt/rocm/lib/librocprofiler64.so
 export HSA_TOOLS_ROCPROFILER_V1_TOOLS=1
 ```
 
-The ROCProfiler v1 tool library mechanism these variables rely on is no longer
-available in ROCm 10, so they have no effect there. Configurations carried over
-from an older Omnistat or ROCm release should be updated to load
-`libomnistat_count.so` via `ROCP_TOOL_LIBRARIES` instead.
+These variables are set in the application's environment. They have no effect
+in later releases, which don't include the ROCProfiler v1 tool library. ROCm 6.4
+still requires them, but on ROCm 7.0 or later, applications should set
+`ROCP_TOOL_LIBRARIES` to load `libomnistat_count.so` instead. The Omnistat
+configuration remains the same with either approach.
