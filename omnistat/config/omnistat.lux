@@ -51,10 +51,36 @@ profile = default
 sampling_mode = constant
 counters = ["GRBM_COUNT", "GRBM_GUI_ACTIVE"]
 
-## Collect total number of bytes read from and written to HBM.
-[omnistat.collectors.rocprofiler.hbm]
+## Collect total number of bytes read from HBM.
+[omnistat.collectors.rocprofiler.hbm_read]
 sampling_mode = constant
-counters = ["FETCH_SIZE", "WRITE_SIZE"]
+counters = ["FETCH_SIZE"]
+
+## Collect total number of bytes written to HBM.
+[omnistat.collectors.rocprofiler.hbm_write]
+sampling_mode = constant
+counters = ["WRITE_SIZE"]
+
+## Collect total number of bytes read from and written to HBM. On MI355X,
+## FETCH_SIZE and WRITE_SIZE together need 5 TCC counters, more than one set
+## can hold, so they are split. Cyclically assign the two counters to
+## different GPU IDs.
+##  - GPU IDs 0, 2, 4, 6 sample FETCH_SIZE
+##  - GPU IDs 1, 3, 5, 7 sample WRITE_SIZE
+[omnistat.collectors.rocprofiler.hbm_gpuid]
+sampling_mode = gpu-id
+counters = [["FETCH_SIZE"], ["WRITE_SIZE"]]
+
+## Collect total number of bytes read from and written to HBM. Alternate
+## between counters on every sample.
+##  - Sample 0: FETCH_SIZE
+##  - Sample 1: WRITE_SIZE
+##  - Sample 2: FETCH_SIZE
+##  - Sample 3: WRITE_SIZE
+##  - ...
+[omnistat.collectors.rocprofiler.hbm_periodic]
+sampling_mode = periodic
+counters = [["FETCH_SIZE"], ["WRITE_SIZE"]]
 
 ## Collect instruction counters to calculate FLOPS on MI355X GPUs.
 ##
