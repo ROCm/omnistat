@@ -2,10 +2,11 @@
 
 In addition to the [Grafana](./system-mode/grafana.md) dashboards and command-line
 [report card](query_report_card) already available, Omnistat
-provides a set of *skills* that let an AI coding agent explore, summarize, and
-analyze collected telemetry. Whether data was gathered in {ref}`user-mode or system-mode
-<user-vs-system>`, an agent can load an Omnistat database, produce a report
-card for a job, or run a hypothesis-driven investigation into why a job
+provides a set of *skills* that let an AI coding agent collect, explore, summarize,
+and analyze telemetry. An agent can add user-mode collection to a job at the
+level of detail a question needs, and whether data was gathered in {ref}`user-mode
+or system-mode <user-vs-system>`, it can load an Omnistat database, produce a
+report card for a job, or run a hypothesis-driven investigation into why a job
 behaved as it did. This complements the interactive dashboards and standalone
 query utilities documented elsewhere.
 
@@ -21,10 +22,15 @@ natural-language prompts.
 ## The skills
 
 The skills are markdown playbooks (`SKILL.md`) that guide an agent through
-loading, summarizing, or analyzing collected telemetry from an Omnistat data
-source, using shell commands and Omnistat's tooling. Two skills are
+collecting telemetry, or loading, summarizing and analyzing it from an Omnistat
+data source, using shell commands and Omnistat's tooling. Three skills are
 available:
 
+- **job-monitoring**: add Omnistat user-mode collection to a SLURM job at the level
+  of detail a question needs (basic telemetry, hardware counters, RCCL tracing,
+  kernel tracing), and check that the resulting database is complete. It
+  covers installation, the job script, sampling interval and scale, and how to
+  narrow the next pass of a debugging or optimization loop.
 - **job-report**: produce a one-shot *report card* describing what a
   job did: global statistics, energy, health findings, and data quality. It can
   also flag statistically significant differences between GPUs or nodes (spatial
@@ -38,12 +44,13 @@ available:
   course of the run and using those temporal patterns as evidence. It also
   handles requests to open an archived database for querying.
 
-Both skills open an archived Omnistat database directory themselves: they start
+The two job skills open an archived Omnistat database directory themselves: they start
 VictoriaMetrics on it, or reuse one already serving it, before running any
 analysis.
 
-A common workflow is to run **job-report** first for the snapshot, then reach
-for **job-analysis** when something looks off. The job-analysis skill also
+A common workflow is to collect with **job-monitoring**, run **job-report** for the
+snapshot, then reach for **job-analysis** when something looks off; its findings
+decide what the next **job-monitoring** pass records. The job-analysis skill also
 carries per-architecture profiles (`gpus/mi250x.md`, `gpus/mi300x.md`) that
 supply additional context and architecture-specific rendering notes. These
 two job-related skills drive `omnistat-inspect`, Omnistat's consolidated
@@ -78,8 +85,9 @@ repository checkout:
 
 ```
 <agent-skills-dir>/
-├── job-report   -> <omnistat-dir>/skills/job-report
-└── job-analysis -> <omnistat-dir>/skills/job-analysis
+├── job-monitoring -> <omnistat-dir>/skills/job-monitoring
+├── job-report     -> <omnistat-dir>/skills/job-report
+└── job-analysis   -> <omnistat-dir>/skills/job-analysis
 ```
 
 Here `<omnistat-dir>` is your Omnistat repository checkout, which contains the
@@ -110,6 +118,8 @@ by matching your request against its `description`, or you can invoke one explic
 Once the skills are enabled, describe what you want in natural language and let
 the agent select and drive the appropriate skill. For example:
 
+- *"Add Omnistat to my batch script `./train.sh` so I can see which RCCL
+  collectives and message sizes it uses."*
 - *"Give me a report card for the last job under the `/path/to/omnistat/db`
   database."*
 - *"Analyze why job 51820 ran slower than 51774. Keep it to the top few

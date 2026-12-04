@@ -42,10 +42,10 @@
       "prompt": "Change our Omnistat Grafana job dashboard so the GPU utilization panel shows per-node averages instead of one line per GPU."
     },
     {
-      "id": "omnistat-analysis-not-collect",
+      "id": "omnistat-analysis-not-prune-server",
       "skill_should_trigger": false,
-      "note": "Configuring collection for a future job; nothing to analyze yet.",
-      "prompt": "How do I turn on RCCL tracing in Omnistat for my next SLURM job?"
+      "note": "Housekeeping on a central server, not analysing a job or opening an archive; no Omnistat skill covers it.",
+      "prompt": "Our central VictoriaMetrics server that stores Omnistat data is running out of disk. How do I delete data older than six months?"
     },
     {
       "id": "omnistat-analysis-not-system-mode",
