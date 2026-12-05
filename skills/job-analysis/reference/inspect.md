@@ -41,8 +41,8 @@ the default query step is the sampling interval (`max(sampling_interval, 1s)`) �
 full resolution unless sampling is sub-second, where `query --step` is needed. Notes:
 
 - **Do not** reach for `--start`/`--end` just to "scope to the discovered
-  window" — passing them *skips* discovery and drops the sampling interval, so
-  the default step silently degrades to **1s** unless you also add `--interval`.
+  window" — passing them *skips* discovery, so the sampling interval is not
+  known and the default step is **1 s** unless you also add `--interval`.
   Use `--start`/`--end` only when you genuinely want a narrower sub-window, and
   pair them with `--interval` to keep the step correct.
 - For a deliberately coarser step on a single `query` (e.g. an overview of a
@@ -73,14 +73,11 @@ omnistat-inspect --csv-dir $CSV_DIR --cache-dir $SCRATCH/cache job JOBID health
 
 **Note:** The `job query` subcommand (arbitrary PromQL) is not available in CSV mode — it requires a TSDB backend.
 
-An export carries less than the database it came from, so some results come back empty or `null` for that reason alone. Never report them as clean:
-- **The job ID is not checked.** The whole export is treated as the requested job; `db info` lists jobs only if the export includes `rmsjob_info`, which it usually does not.
-- **No GPU type.** `rocm_version_info` is not exported, so `overview.gpu_type` is empty and no architecture profile can be selected.
-- **Coarser data.** The export is sampled at `omnistat-query --interval` (default 30 s), often much coarser than collection; peaks between samples are lost.
-- **Not every GPU metric.** Utilization, memory used, temperature, clock and power are exported, plus xGMI, hardware-counter and kernel-trace data when collected; HBM temperature is not.
-- **No RAS or RCCL data,** so the RAS health checks and `stats.rccl` are empty.
-- **No `omnistat_info`:** the Omnistat version is unknown, the sampling interval is inferred from sample spacing, and the push-health checks cannot run.
-- **No job metadata:** user, partition, GPU count and annotations come back empty.
+An export holds a subset of the database, so some sections come back empty or `null` because their data was not exported. Report those as not available, never as clean:
+- **One job per export.** CSV mode analyzes the whole export as the requested job, without filtering by job ID, so export each job to its own directory. `db info` lists jobs only when the export includes `rmsjob_info`, which it usually does not.
+- **Included:** GPU utilization, memory used, temperature, clocks and power; host, network, vendor power and figure-of-merit data; and xGMI, hardware-counter and kernel-trace data when collected.
+- **Not included:** GPU type (`rocm_version_info`, so `overview.gpu_type` is empty and no architecture profile can be selected), HBM temperature, RAS and RCCL data (so the RAS health checks and `stats.rccl` are empty), job metadata (user, partition, GPU count, annotations), and `omnistat_info`. Without `omnistat_info` the Omnistat version is unknown, the push-health checks do not run, and the sampling interval is inferred from sample spacing.
+- **Resolution:** samples are at the `omnistat-query --interval` used for the export (default 30 s), often coarser than collection, so peaks between samples are not captured. Prefer TSDB mode when the database is available.
 
 On a TSDB, the `db info` subcommand verifies database connectivity and reports all available jobs with their time ranges, node counts, users, and partitions, plus the full list of available metrics. Use this output to select a job ID and confirm you are looking at the right database.
 
@@ -96,7 +93,7 @@ On a TSDB, most query steps derive from the sampling interval — the discovered
 | `health` thermal and push indicators | sampling interval, at least 5 s (15 s for jobs over 1 h, 60 s over 6 h) |
 | `stats.kernels`, RAS checks, annotations, FOM | 60 s; 300 s for jobs over 10 min; 3600 s over 1 h |
 
-Queries that step at the sampling interval — `stats`, `timeseries`, `query` and `health` data collection — can exceed VictoriaMetrics' 90,000-points-per-series limit on a job longer than 90,000 steps (25 h at 1 s sampling). `stats`, `timeseries` and `query` then fail, while `health` reports zero reporting nodes. Rerun with a coarser `--interval`.
+Queries that step at the sampling interval — `stats`, `timeseries`, `query` and `health` data collection — are bounded by VictoriaMetrics' points-per-series limit (`-search.maxPointsPerTimeseries`, set to 90,000 when VictoriaMetrics is started as in [database.md](database.md)), which covers 90,000 steps (25 h at 1 s sampling). For a longer job, pass a coarser `--interval` before running them. Over the limit, `stats`, `timeseries` and `query` return an error and `health` shows no reporting nodes; when `health` shows no reporting nodes on such a job, rerun it with a coarser `--interval` before reporting missing nodes.
 
 ## Annotation queries
 
