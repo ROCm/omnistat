@@ -24,9 +24,9 @@ If `omnistat_hardware_counter` metrics are present, the `stats` subcommand disco
 omnistat-inspect --tsdb-url $TSDB_URL --cache-dir $SCRATCH/cache job JOBID stats > $SCRATCH/stats_JOBID.json
 ```
 
-Hardware counters are **cumulative** — values grow monotonically within a session. The delta represents total work done during the job. `stats` computes this per GCD (`(instance, card)`) over the full job range, using reset-aware **`increase()`** summation (server-side on the TSDB; despike + client-side `increase()` on CSV). This spans the **fine-step** range (not a coarse step, which would truncate the first ~300 s plus a trailing partial window and undercount by 30-100 %) and tolerates the ROCm spurious-zero glitch (`100, 0, 100`). It emits totals, two rates, observed spans, a `monotonic` flag, per-series counts, and architecture-specific FLOPS for every counter present.
+Hardware counters are **cumulative** — values grow monotonically within a session. The delta represents total work done during the job. `stats` computes this per GCD (`(instance, card)`) over the full job range, using reset-aware **`increase()`** summation (server-side on the TSDB; despike + client-side `increase()` on CSV), which tolerates isolated spurious zero readings (`100, 0, 100`). It emits totals, two rates, observed spans, a `monotonic` flag, per-series counts, and architecture-specific FLOPS for every counter present.
 
-**Time-multiplexing is not yet handled.** When the profiler rotates through counter sets (more counters than hardware slots), a **time-multiplexed counter behaves like a *rate*, not a cumulative counter**: it resets on every counter-set change (possibly every sample), so the TSDB series is bounded/churning (e.g. `50, 50, 60, 60, 55, 55`) rather than monotonically growing. The `increase()`-based totals here (and the default `stats` output) are **not valid** for such counters and are **not yet supported**. If a counter's totals/FLOPS look implausible (e.g. far above the architecture's per-GCD peak), suspect time-multiplexing and corroborate with `num_series` and the raw `omnistat_hardware_counter` series shape (a churning, non-monotonic series confirms it).
+**Time-multiplexed counters.** Totals and FLOPS assume cumulative counters. When the profiler rotates through counter sets (more counters than hardware slots), each counter restarts at every set change, possibly every sample. Its series then stays bounded (e.g. `50, 50, 60, 60, 55, 55`) instead of growing, like a rate, and the `increase()`-based totals (including the default `stats` output) do not apply to it. If a counter's totals/FLOPS look implausible (e.g. far above the architecture's per-GCD peak), check `num_series` and the shape of the raw `omnistat_hardware_counter` series. A bounded, non-monotonic series indicates multiplexing; report that a total is not available for that counter.
 
 **Active vs effective.** Each `rows[]` entry (and each `flops[]` entry) carries two rates:
 - **active** (`active_rate` / `active_rate_flops_per_s`) = total ÷ each GCD's own observed span — *how fast it computed while accumulating*.
@@ -34,13 +34,13 @@ Hardware counters are **cumulative** — values grow monotonically within a sess
 
 `active > effective` by roughly the startup-idle fraction; a low `effective` with a healthy `active` means the GCDs were idle for much of the wall clock. Use `observed_span_seconds` to see how short the accumulating window was. Note activation stagger: on large jobs only a fraction of GCDs report at the job's first/last instants, so check `num_series` reflects the full GCD count (the fine-step range query captures staggered series that a boundary query would miss).
 
-**Reevaluation procedure.** When a row's `monotonic` is `false`, or the numbers look inconsistent with the workload (e.g. FLOPS far above the architecture's per-GCD peak, or a scenario with heavy counter multiplexing), cross-check the default against a VictoriaMetrics `increase()` query over the job range:
+**Reevaluation procedure.** When a row's `monotonic` is `false`, or the numbers look inconsistent with the workload (e.g. FLOPS far above the architecture's per-GCD peak), cross-check the default against a VictoriaMetrics `increase()` query over the job range:
 
 ```promql
 sum(increase(omnistat_hardware_counter{name="SQ_INSTS_VALU_MFMA_MOPS_BF16"}[<job-range>]))
 ```
 
-Apply the same FLOPS formula to the `increase()` result and compare to `total_flops`. For a genuinely cumulative counter the two should agree (the default *is* a reset-aware `increase()` over the same range). Caveat: this cross-check only validates the cumulative case — it does **not** rescue a time-multiplexed counter, whose series is rate-like rather than cumulative (see "Time-multiplexing is not yet handled" above); `increase()` over a churning series is meaningless, so neither the default nor this query is valid there.
+Apply the same FLOPS formula to the `increase()` result and compare it to `total_flops`. For a cumulative counter the two should agree, because the default is a reset-aware `increase()` over the same range. This cross-check applies to cumulative counters only. For a time-multiplexed counter (see "Time-multiplexed counters" above), neither figure is a total.
 
 The set of counters varies by job configuration (e.g., one job may have F32 VALU counters while another has F64). The `hardware_counters` block reflects whichever counters are actually present.
 
@@ -86,7 +86,7 @@ from a rank that stopped early or a trace cut short. The default 5%
 `cv_threshold` hides small differences such as one rank a single call behind;
 rerun with a lower `--cv-threshold` when looking for that.
 
-Four constraints bound every conclusion you may draw, and each has burned someone:
+Four constraints apply to every conclusion drawn from these data:
 
 1. **Byte totals are logical, not wire.** `total_logical_bytes` is element count ×
    datatype size. Ring AllReduce moves roughly 2(N−1)/N × that per rank, and other
@@ -98,14 +98,14 @@ Four constraints bound every conclusion you may draw, and each has burned someon
    bound and the smallest size bucket is inflated. Say so rather than reporting a
    mean message size as fact.
 3. **Absence of all-to-all is not evidence.** `ncclAllToAll`/`ncclAllToAllv` are not
-   traced at all. A job doing heavy all-to-all may show only `Send`/`Recv`, or
+   traced. A job doing heavy all-to-all may show only `Send`/`Recv`, or
    nothing. Never conclude "the job does no all-to-all communication".
 4. **`communicators.created` counts creation calls, not communicators.** Each GCD
    in a communicator records its own creation, so one 8-rank communicator counts 8;
    when every rank was traced, a `by_nranks` row's `created ÷ nranks` estimates the
    communicators of that size. Teardown is not traced, so the count only grows.
 
-`late_records > 0` means the collector could not place records in a retained time
-bin — the trace is incomplete, so treat call counts as lower bounds and say the
-data was lossy. This is an Omnistat bookkeeping signal and does **not** mean the
-application's communication failed.
+`late_records > 0` means some records fell outside the time bins the collector
+still held and were not counted. Treat call counts as lower bounds and give the late-record
+count in the report. This is an Omnistat bookkeeping signal, not a sign that the
+application's communication had problems.

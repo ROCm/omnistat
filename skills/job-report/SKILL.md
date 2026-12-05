@@ -1,6 +1,6 @@
 ---
 name: job-report
-description: Generate a factual summary report card for an HPC job from an Omnistat database using the single-shot omnistat-inspect JSON command. Use this for a quick, comprehensive snapshot of what a job did (stats, energy, health, data quality) without diagnosing why. For root-cause investigation, performance debugging, or comparing jobs, use job-analysis instead.
+description: Generates a factual summary report card for an HPC job from Omnistat data, either an Omnistat database or a CSV export from omnistat-query --export, using the single-shot omnistat-inspect JSON command. Use it when the user asks for a report, summary, snapshot or overview of what a job did (stats, energy, power, temperature, utilization, health, data quality) without diagnosing why. For root-cause investigation, performance debugging, or comparing jobs, use job-analysis instead. To run a job under Omnistat or fix a collection, use job-monitoring.
 allowedPrompts:
   - tool: Bash
     prompt: check for running victoriametrics
@@ -123,7 +123,7 @@ Each entry: `{source, label, name, total, unit}`. Same base-unit convention as g
 ### `stats.hardware_counters`
 `null` or `{rows: [...], flops: [...] | null, variance: {...}}`.
 
-Each `rows[]` entry: `{counter, total, active_rate, effective_rate, observed_span_seconds, monotonic, num_series}`. Counters are summed per GCD (`(instance, card)`) over the full job range using reset-aware `increase()` semantics, so `total` is robust to the ROCm spurious-zero glitch. `active_rate` = `total ÷ observed_span_seconds` (mean per-GCD span actually accumulating); `effective_rate` = `total ÷ job duration` (charges startup/activation idle). `monotonic` is `false` when a downward step (spurious zero, genuine reset, or multiplexing) was detected. Totals/FLOPS assume a **cumulative** counter; **time-multiplexed counters are rate-like (the series churns instead of growing) and are not yet supported**, so an implausible `total`/FLOPS or a `monotonic: false` row likely indicates multiplexing rather than a usable figure.
+Each `rows[]` entry: `{counter, total, active_rate, effective_rate, observed_span_seconds, monotonic, num_series}`. Counters are summed per GCD (`(instance, card)`) over the full job range using reset-aware `increase()` semantics, so `total` tolerates isolated spurious zero readings. `active_rate` = `total ÷ observed_span_seconds` (mean per-GCD span actually accumulating); `effective_rate` = `total ÷ job duration` (charges startup/activation idle). `monotonic` is `false` when a sustained downward step (counter reset or multiplexing) remained after despiking. Totals and FLOPS assume a **cumulative** counter. Time-multiplexed counters (more counters than hardware slots) produce bounded, rate-like series, so their totals do not apply. When a row has `monotonic: false`, or a `total`/FLOPS is implausible (e.g. FLOPS above the per-card peak under [GPU Architecture Handling](#gpu-architecture-handling)), render the figure with a note that a counter reset or multiplexing may affect it.
 
 Each `flops[]` entry: `{precision, kind, total_flops, active_rate_flops_per_s, effective_rate_flops_per_s}` (or the whole `flops` is `null`). `active_rate_flops_per_s` divides by the mean per-GCD active span, `effective_rate_flops_per_s` by full wall time.
 
@@ -302,7 +302,7 @@ The triggers are evaluated against the entry's `percentiles` and `mean / min / m
 
 Numbers in bullets come from `mean`, `min`, `max`, or are described informally as "typical" / "most of the time" — the reader never sees percentile syntax. Aim for ≤4 bullets total; collapse same-shape metrics into one bullet rather than enumerating each.
 
-**Hardware counters table** (if `stats.hardware_counters` is non-null) — columns `Counter | Total` from `rows[]`. If `flops[]` is non-null, follow with a FLOPS line per precision showing **both** rates from each entry: `active_rate_flops_per_s` ("active", compute speed while accumulating) and `effective_rate_flops_per_s` ("effective", over full wall time including startup idle) alongside `total_flops`. When any contributing row has `monotonic == false`, append a note that a counter reset was detected and the figures are increase-summed across the break (so they may warrant a cross-check).
+**Hardware counters table** (if `stats.hardware_counters` is non-null) — columns `Counter | Total` from `rows[]`. If `flops[]` is non-null, follow with a FLOPS line per precision showing **both** rates from each entry: `active_rate_flops_per_s` ("active", compute speed while accumulating) and `effective_rate_flops_per_s` ("effective", over full wall time including startup idle) alongside `total_flops`. When any contributing row has `monotonic == false`, append a note that a downward step (counter reset or multiplexing) was detected: for a reset the figures are increase-summed across the break, and for a multiplexed counter they are not a total (see the `stats.hardware_counters` schema note).
 
 xGMI read/write appears as additional rows in the combined gauge table (rates) and counter totals table (totals) when present — no separate section.
 
@@ -365,7 +365,7 @@ For the gauge content (always small-n on current hardware), render a single per-
 
 **Folded tables here follow the shared folded-table rules exactly** (one row per kernel for `**Kernel mean dispatch duration**`, one row per counter for `**Hardware counter totals**`, one row per entry for `**RCCL**`, all with `Min | Typical | Max` columns where `Typical` is the median of the entry's `all` across card slots). Only the gauge table above is per-card. Do **not** transpose the folded tables into a per-card layout — i.e. never emit `Card 0 … Card 7` (or any per-slot) columns in the folded kernel/counter tables; the per-slot values collapse into the `Min | Typical | Max` columns.
 
-Do not write an intro paragraph above the table — the section header and table column carry the metric name, and the table itself shows the per-slot values. After the table, write at most one short line of context that adds something the table cannot show, but only when it is backed by the loaded architecture profile (e.g. a note that MI250X odd cards are filtered out of Power per the profile's power-reporting quirk). Do not assert causal mechanisms that the profile does not document. Skip the line if there's nothing architecture-specific and documented to say.
+Do not write an intro paragraph above the table — the section header and table column carry the metric name, and the table itself shows the per-slot values. After the table, write at most one short line of context that adds something the table cannot show, but only when it is backed by the architecture notes under GPU Architecture Handling (e.g. a note that MI250X odd cards are filtered out of Power because the even card reports the power of both GCDs). Do not assert causal mechanisms that those notes do not document. Skip the line if there's nothing architecture-specific and documented to say.
 
 #### GPU variance
 If `stats.variance.by_gpu`, `stats.kernels.variance.by_gpu`, `stats.hardware_counters.variance.by_gpu`, **and** `stats.rccl.variance.by_gpu` are all empty (`[]`), write: **"All GPUs behaved uniformly."** Otherwise render the gauge table(s) below when `stats.variance.by_gpu` is non-empty, then the folded `**Kernel mean dispatch duration**` table when `stats.kernels.variance.by_gpu` is non-empty, then the folded `**Hardware counter totals**` table when `stats.hardware_counters.variance.by_gpu` is non-empty, then the folded `**RCCL**` table when `stats.rccl.variance.by_gpu` is non-empty.
@@ -387,8 +387,8 @@ Rendering rules for the paragraph:
 
 - Order keys by **trigger count, descending** — the host that fires the most outliers leads. Ties broken alphabetically by key.
 - For each key, one bullet (or one sentence) listing the metrics it triggered on, with direction in parens (`low` / `high`).
-- When a key also appears in a `health.health.indicators[]` entry (e.g. it is a `push_exceeded` `worst_instance` or a `thermal`/`ras` `instance`), append a brief tie-in (e.g. *"; also worst push-duration node"*).
-- When a key appears on both `by_node` and `by_gpu` (e.g. a node that's a low-power outlier at the node level AND has the per-GPU `node:card` echo), surface that as a single line ("`frontier04313` — low on GPU Power, Total power, Accelerator power (node), per-GPU Power on card 2; also worst push-duration node.").
+- When a key also appears in a `health.health.indicators[]` entry (e.g. it is a `push_exceeded` `worst_instance` or a `thermal`/`ras` `instance`), append a brief tie-in (e.g. *"; also the node with the longest push duration"*).
+- When a key appears on both `by_node` and `by_gpu` (e.g. a node that's a low-power outlier at the node level AND has the per-GPU `node:card` echo), surface that as a single line ("`frontier04313` — low on GPU Power, Total power, Accelerator power (node), per-GPU Power on card 2; also the node with the longest push duration.").
 - If no outliers fired anywhere in the Variance section, omit the paragraph entirely. Do **not** write "no outliers detected."
 
 The paragraph header is **bold "Notable nodes / GPUs."** (no `###`); it sits at the bottom of the Variance section after the last subsection's "Uniform across …" sentence (if present).
@@ -459,16 +459,23 @@ For variance tables, use the **same display unit** chosen for the corresponding 
 
 Map `overview.gpu_type` to a canonical architecture name using these substring rules (apply to each string when `gpu_type` is a list):
 
-| Match (substring) | Architecture name | Profile |
-|---|---|---|
-| `MI250` or `MI200 (MCM)` | `MI250X` | `mi250x.md` |
-| `MI300` | `MI300X` | `mi300x.md` |
+| Match (substring) | Architecture name |
+|---|---|
+| `MI250` or `MI200 (MCM)` | `MI250X` |
+| `MI300` | `MI300X` |
 
 (`MI200 (MCM)` is used instead of bare `MI200` to avoid false-matching MI210 type strings, which also contain `MI200`.)
 
-Load the matching profile from `skills/job-analysis/gpus/` for FLOPS formula context and architecture-specific rendering notes:
+FLOPS arrive computed in `stats.hardware_counters.flops`. To judge whether a figure is plausible, compare its per-card rate with the theoretical peak per card (an Omnistat card is one GCD on MI250X and one OAM on MI300X; dense, no sparsity):
 
-- **MI250X** — odd cards report 0 W; `omnistat-inspect` already filters all-zero odd-card series, so Power appears with `n=256` rather than `512` in `by_gpu`. Render `GPU Power (W)` rows as-is without a "(even cards only)" qualifier.
+| Architecture | FP64 vector / matrix | FP32 vector / matrix | FP16, BF16 matrix | FP8 matrix | HBM bandwidth |
+|---|---|---|---|---|---|
+| MI250X (per GCD) | 24.0 / 47.9 TF/s | 24.0 / 47.9 TF/s | 191.5 TF/s | — | 1.6 TB/s |
+| MI300X (per OAM) | 81.7 / 163.4 TF/s | 163.4 / 163.4 TF/s | 1307.4 TF/s | 2614.9 TF/s | 5.3 TB/s |
+
+Architecture-specific rendering notes:
+
+- **MI250X** — odd cards report 0 W and the even card of each package reports the power of both GCDs; `omnistat-inspect` already filters all-zero odd-card series, so Power appears with `n=256` rather than `512` in `by_gpu`. Render `GPU Power (W)` rows as-is without a "(even cards only)" qualifier.
 - **MI300X** — no power-reporting quirk; each OAM is a single card, so Power `by_gpu` series count matches the full GPU count.
 
 ## Verbose-Mode Rendering Rule

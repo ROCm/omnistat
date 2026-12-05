@@ -1,6 +1,6 @@
 ---
 name: job-analysis
-description: Analyze an HPC job from an Omnistat database using hypothesis-driven exploration, driven by the omnistat-inspect tool. Use this to diagnose why a job behaved as it did — performance bottlenecks, hardware issues, anomalies, or comparing a degraded job against a healthy baseline. For a plain factual snapshot without investigation, use job-report instead. Also use this to open an archived Omnistat database directory for querying.
+description: Analyzes why an HPC job behaved as it did from its Omnistat data (an Omnistat database or a CSV export from omnistat-query --export), using hypothesis-driven exploration with the omnistat-inspect tool. Use it when the user asks to diagnose a job, find performance bottlenecks, stragglers or hardware issues, explain anomalies, compare a degraded job against a healthy baseline, or open an archived Omnistat database directory for querying. For a plain factual report card of what a job did, use job-report instead. To run a job under Omnistat or fix a collection, use job-monitoring.
 allowedPrompts:
   - tool: Bash
     prompt: check for running victoriametrics
@@ -168,7 +168,7 @@ Review the health report for:
 - **RAS errors**: Any hardware errors during the job
 - **Thermal issues**: GPUs running hot
 - **Power anomalies**: Unexpected zero-power readings
-- **Push health**: Whether monitoring push duration exceeded the push interval (indicates monitoring overhead)
+- **Push health**: Whether pushing samples to the TSDB took longer than the configured push interval (a data-collection signal, not an application metric)
 
 If critical issues are found, note them -- they may explain performance anomalies found later.
 
