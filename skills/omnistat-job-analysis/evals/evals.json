@@ -1,54 +1,54 @@
 {
   "evaluations": [
     {
-      "id": "omnistat-analysis-why-slow",
+      "id": "omnistat-job-analysis-why-slow",
       "skill_should_trigger": true,
       "prompt": "Job 4421 ran 30% slower than last week's run of the same input. Use the Omnistat data to figure out why."
     },
     {
-      "id": "omnistat-analysis-straggler",
+      "id": "omnistat-job-analysis-straggler",
       "skill_should_trigger": true,
       "prompt": "One of the 64 nodes in job 9001 seems to hold everyone back. Find which node or GPU it is from the Omnistat telemetry."
     },
     {
-      "id": "omnistat-analysis-compare",
+      "id": "omnistat-job-analysis-compare",
       "skill_should_trigger": true,
       "prompt": "Compare job 1203, which was healthy, with job 1310, which was degraded, using the Omnistat database, and tell me what changed."
     },
     {
-      "id": "omnistat-analysis-dips",
+      "id": "omnistat-job-analysis-dips",
       "skill_should_trigger": true,
       "prompt": "GPU utilization in our MI300X job keeps dipping mid-run. Omnistat was running; is it thermal throttling, the network, or something else?"
     },
     {
-      "id": "omnistat-analysis-open-db-start",
+      "id": "omnistat-job-analysis-open-db-start",
       "skill_should_trigger": true,
       "prompt": "I have the Omnistat database directory from a user-mode job in ./omnistat_db_7781. Start VictoriaMetrics on it so I can query it."
     },
     {
-      "id": "omnistat-analysis-open-db-reload",
+      "id": "omnistat-job-analysis-open-db-reload",
       "skill_should_trigger": true,
       "prompt": "My job finished last week and I moved its Omnistat database to /scratch/omnistat/job_7781. How do I load it again so I can look at the metrics?"
     },
     {
-      "id": "omnistat-analysis-open-db-port-busy",
+      "id": "omnistat-job-analysis-open-db-port-busy",
       "skill_should_trigger": true,
       "prompt": "VictoriaMetrics won't start on my old Omnistat database; it says the port is already in use. Help me get it running."
     },
     {
-      "id": "omnistat-analysis-not-dashboard",
+      "id": "omnistat-job-analysis-not-dashboard",
       "skill_should_trigger": false,
       "note": "Editing a dashboard, not analyzing a job; no Omnistat skill covers it.",
       "prompt": "Change our Omnistat Grafana job dashboard so the GPU utilization panel shows per-node averages instead of one line per GPU."
     },
     {
-      "id": "omnistat-analysis-not-prune-server",
+      "id": "omnistat-job-analysis-not-prune-server",
       "skill_should_trigger": false,
       "note": "Housekeeping on a central server, not analysing a job or opening an archive; no Omnistat skill covers it.",
       "prompt": "Our central VictoriaMetrics server that stores Omnistat data is running out of disk. How do I delete data older than six months?"
     },
     {
-      "id": "omnistat-analysis-not-system-mode",
+      "id": "omnistat-job-analysis-not-system-mode",
       "skill_should_trigger": false,
       "note": "A system-mode deployment, not opening a user-mode database.",
       "prompt": "Set up Omnistat in system mode with Prometheus and Grafana for our whole cluster."

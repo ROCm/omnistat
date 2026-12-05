@@ -26,18 +26,18 @@ collecting telemetry, or loading, summarizing and analyzing it from an Omnistat
 data source, using shell commands and Omnistat's tooling. Three skills are
 available:
 
-- **job-monitoring**: add Omnistat user-mode collection to a SLURM job at the level
+- **omnistat-job-monitoring**: add Omnistat user-mode collection to a SLURM job at the level
   of detail a question needs (basic telemetry, hardware counters, RCCL tracing,
   kernel tracing), and check that the resulting database is complete. It
   covers installation, the job script, sampling interval and scale, and how to
   narrow the next pass of a debugging or optimization loop.
-- **job-report**: produce a one-shot *report card* describing what a
+- **omnistat-job-report**: produce a one-shot *report card* describing what a
   job did: global statistics, energy, health findings, and data quality. It can
   also flag statistically significant differences between GPUs or nodes (spatial
   outliers), but each metric is reduced over the whole run, so the report does
   not examine behavior along the time axis. This is a snapshot, not an
   investigation.
-- **job-analysis**: run a hypothesis-driven investigation into *why* a job
+- **omnistat-job-analysis**: run a hypothesis-driven investigation into *why* a job
   behaved as it did: performance bottlenecks, stragglers, hardware/health
   issues, or comparing a degraded job against a healthy baseline. Unlike the
   report, it also works along the time axis, describing what happened over the
@@ -48,9 +48,9 @@ The two job skills open an archived Omnistat database directory themselves: they
 VictoriaMetrics on it, or reuse one already serving it, before running any
 analysis.
 
-A common workflow is to collect with **job-monitoring**, run **job-report** for the
-snapshot, then reach for **job-analysis** when something looks off; its findings
-decide what the next **job-monitoring** pass records. The job-analysis skill also
+A common workflow is to collect with **omnistat-job-monitoring**, run **omnistat-job-report** for the
+snapshot, then reach for **omnistat-job-analysis** when something looks off; its findings
+decide what the next **omnistat-job-monitoring** pass records. The omnistat-job-analysis skill also
 carries per-architecture profiles (`gpus/mi250x.md`, `gpus/mi300x.md`) that
 supply additional context and architecture-specific rendering notes. These
 two job-related skills drive `omnistat-inspect`, Omnistat's consolidated
@@ -85,9 +85,9 @@ repository checkout:
 
 ```
 <agent-skills-dir>/
-├── job-monitoring -> <omnistat-dir>/skills/job-monitoring
-├── job-report     -> <omnistat-dir>/skills/job-report
-└── job-analysis   -> <omnistat-dir>/skills/job-analysis
+├── omnistat-job-monitoring -> <omnistat-dir>/skills/omnistat-job-monitoring
+├── omnistat-job-report     -> <omnistat-dir>/skills/omnistat-job-report
+└── omnistat-job-analysis   -> <omnistat-dir>/skills/omnistat-job-analysis
 ```
 
 Here `<omnistat-dir>` is your Omnistat repository checkout, which contains the
@@ -139,7 +139,7 @@ commands to run, and the user only supplies the natural-language request.
 > **You:** *"Open the database at `/scratch/omnistat/run-2026-05-17` and give me a
 > report card for job 44092."*
 
-The agent applies the **job-report** skill: it launches VictoriaMetrics against
+The agent applies the **omnistat-job-report** skill: it launches VictoriaMetrics against
 the database directory and verifies the job is present, then makes a single
 `omnistat-inspect` call and renders the JSON output into a report card
 summarizing what the job did.
@@ -168,7 +168,7 @@ without speculating about causes.
 > Job 51774 was a good run on the same nodes. Can you figure out what went
 > wrong?"*
 
-The agent reaches for the **job-analysis** skill and works top-down: it
+The agent reaches for the **omnistat-job-analysis** skill and works top-down: it
 compares the slow job against the healthy baseline, forms hypotheses from
 where they diverge, and confirms each one against the data before reporting
 it. Rather than dumping statistics, it produces a structured write-up that

@@ -1,6 +1,6 @@
 ---
-name: job-report
-description: Generates a factual summary report card for an HPC job from Omnistat data, either an Omnistat database or a CSV export from omnistat-query --export, using the single-shot omnistat-inspect JSON command. Use it when the user asks for a report, summary, snapshot or overview of what a job did (stats, energy, power, temperature, utilization, health, data quality) without diagnosing why. For root-cause investigation, performance debugging, or comparing jobs, use job-analysis instead. To run a job under Omnistat or fix a collection, use job-monitoring.
+name: omnistat-job-report
+description: Generates a factual summary report card for an HPC job from Omnistat data, either an Omnistat database or a CSV export from omnistat-query --export, using the single-shot omnistat-inspect JSON command. Use it when the user asks for a report, summary, snapshot or overview of what a job did (stats, energy, power, temperature, utilization, health, data quality) without diagnosing why. For root-cause investigation, performance debugging, or comparing jobs, use omnistat-job-analysis instead. To run a job under Omnistat or fix a collection, use omnistat-job-monitoring.
 allowedPrompts:
   - tool: Bash
     prompt: check for running victoriametrics
@@ -22,7 +22,7 @@ Generate a factual summary **report card** for an HPC job using GPU telemetry co
 
 **Target audience:** HPC engineers, AI/ML researchers, system administrators who need a quick, comprehensive snapshot of a job's behavior.
 
-**When to use this vs `job-analysis`.** Use **job-report** when you want a quick, factual snapshot of *what* a job did — global statistics, energy, health findings, and data quality, presented as-is. This is NOT an investigation tool: it does not form hypotheses, find root causes, or compare jobs. When you need to understand *why* a job behaved as it did (bottlenecks, throttling, stragglers, regressions, healthy-vs-degraded comparison), use **job-analysis** instead. A common pattern is to run job-report first for the snapshot, then job-analysis if something looks off.
+**When to use this vs `omnistat-job-analysis`.** Use **omnistat-job-report** when you want a quick, factual snapshot of *what* a job did — global statistics, energy, health findings, and data quality, presented as-is. This is NOT an investigation tool: it does not form hypotheses, find root causes, or compare jobs. When you need to understand *why* a job behaved as it did (bottlenecks, throttling, stragglers, regressions, healthy-vs-degraded comparison), use **omnistat-job-analysis** instead. A common pattern is to run omnistat-job-report first for the snapshot, then omnistat-job-analysis if something looks off.
 
 ## Bash Tool Description Convention
 
