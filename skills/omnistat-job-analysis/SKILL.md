@@ -198,9 +198,9 @@ Review the gauge and counter stats. For each metric, check for:
 
 #### Step 3: Inspect the variance breakdown
 
-The `variance` block in the same `stats` output already drills into any metric whose between-node or between-GPU CV exceeds the threshold (default `cv_threshold=0.05`; override with `--cv-threshold`). Each entry first collapses every spatial key's whole-job series to **one scalar** — the `reduction` field names which one: `temporal_mean` (time-average of samples; plain gauges), `rate` (Δtotal ÷ active duration; counter-derived gauges like network RX/TX), `ratio` (Δa ÷ Δb between two counters; kernel mean dispatch duration = Δduration ÷ Δdispatches), or `total` (a single reset-aware cumulative-counter delta per key). Counter metrics (`COUNTER_LIST`: IO, network, vendor energy, xGMI) now participate in `stats.variance` with `reduction: "total"`, grouped by `source` like gauges — every counter gets a `by_node` entry; GPU-source counters (xGMI) also get `by_gpu`/`by_gpu_id`. It then carries the **between-key `cv`** (dispersion across those per-key reduced values), `min`/`max` (the lowest/highest per-key reduced value and the key that owns it — extremes of per-key reductions, **not** absolute sample minima/maxima, which live in `stats.gauges[].min`/`max`), and either an `all` map listing every key (when `n ≤ 16`) or `percentiles` over the per-key values (when `n > 16`; `--verbose` adds `all` too). The three groupings:
+The `variance` block in the same `stats` output already drills into any metric whose between-node or between-GPU CV exceeds the threshold (default `cv_threshold=0.05`; override with `--cv-threshold`). Each entry first collapses every spatial key's whole-job series to **one scalar** — the `reduction` field names which one: `temporal_mean` (time-average of samples; plain gauges), `rate` (a node's Δtotal ÷ the whole time that node reported, normally the full job rather than only while the counter moved; network RX/TX and xGMI rate gauges, `by_node` only), `ratio` (Δa ÷ Δb between two counters; kernel mean dispatch duration = Δduration ÷ Δdispatches), or `total` (a single reset-aware cumulative-counter delta per key). Counter metrics (`COUNTER_LIST`: IO, network, vendor energy, xGMI) now participate in `stats.variance` with `reduction: "total"`, grouped by `source` like gauges — every counter gets a `by_node` entry; GPU-source counters (xGMI) also get `by_gpu`/`by_gpu_id`. It then carries the **between-key `cv`** (dispersion across those per-key reduced values), `min`/`max` (the lowest/highest per-key reduced value and the key that owns it — extremes of per-key reductions, **not** absolute sample minima/maxima; for plain gauges those are `stats.gauges[].min`/`max`, while the rate rows there carry these same per-node rates), and either an `all` map listing every key (when `n ≤ 16`) or `percentiles` over the per-key values (when `n > 16`; `--verbose` adds `all` too). The three groupings:
 - `by_node` — one reduced value per node (`{instance}`); straggler nodes, systemic vs. node-local effects
-- `by_gpu_id` — one per card slot (`{card}`); card-position effects
+- `by_gpu_id` — one per card slot (`{card}`), the mean of that card number over every node; card-position effects
 - `by_gpu` — one per (node, card) (`{instance, card}`); individual GPU stragglers
 
 Use `--verbose` to force full per-entity arrays even for large jobs. To raise sensitivity, lower `--cv-threshold`:
@@ -228,14 +228,15 @@ The `variance` block exposes three groupings, from coarse to fine:
 
 **GPU-specific guidance:**
 - Use **`by_gpu_id`** to check for systematic card-position effects (e.g., all card-0s behaving differently)
-- Use **`by_gpu`** to catch individual GPU outliers — a single underperforming GPU is masked by node-level averages and invisible at the card-slot grouping
+- Use **`by_gpu`** to catch individual GPU outliers, and name and quote an outlier GPU only from `by_gpu` (`{instance, card}`). One GPU is diluted in its node's average and in its card slot: on a multi-node job a `by_gpu_id` value averages that card over every node, so one idle GPU on one of two nodes puts its slot's utilization at about half the busy value, and on many nodes it barely moves the slot
 - High CV in utilization may indicate load imbalance, but may also reflect intentionally heterogeneous workloads (e.g., data-parallel workers with unequal partition sizes). Do not assume imbalance is a problem without further evidence
 - VRAM near 100% = high memory usage (may or may not indicate pressure — some workloads intentionally fill VRAM)
-- Non-uniform VRAM across `by_gpu_id` = different GPUs may be doing different work; investigate before labeling as imbalance
+- Non-uniform VRAM (`Memory utilization` in `by_node`; it has no per-GPU variance entry, so check single GPUs with `timeseries --metric rocm_vram_used_percentage`) = different nodes or GPUs may be doing different work; investigate before labeling as imbalance
 
 **Network/host guidance:**
 - Network and host gauges appear in `by_node`; compare per-node uniformity (CV) — low CV with all nodes equally affected points to systemic causes (topology, congestion); high CV points to node-specific issues
 - If a counter total (e.g., network bytes) differs between jobs but `by_node` CV is low, the difference is systemic rather than localized to a few nodes
+- Network rates (`stats.gauges` rows and `by_node` `rate` entries) are per-node whole-job averages summed over every interface and `device_class` (interfaces that carry the same bytes, such as a bond and its members, each count), so traffic that flowed for part of the job reads proportionally lower; never quote them as the rate while traffic flowed. For that rate, and for which interface carried the traffic and when, export `job JOBID timeseries --metric omnistat_network_tx_bytes --node <host>` (and `omnistat_network_rx_bytes`) to a file: raw cumulative bytes per `interface` and `device_class`; divide the difference between consecutive samples by their spacing
 
 #### Gate check before proceeding
 
@@ -402,7 +403,7 @@ When comparing healthy and degraded jobs, systematically check each potential ca
 | **GPU-ID balance** | Per-card statistics within nodes | Specific GPU failures |
 | **CPU utilization** | Mean active cores, load1, temporal profiles | CPU contention |
 | **Memory** | VRAM usage, HBM clocks (MCLK), HBM temperature | Memory issues |
-| **Network throughput** | Per-NIC peak rates, sustained rates, total data | Network bottleneck |
+| **Network throughput** | Per-interface rates while traffic flowed (from `timeseries`), total bytes per node | Network bottleneck |
 | **Hardware health** | RAS errors, thermal throttling, power | Hardware failures |
 | **Data collection** | Sampling interval, gaps, monitoring overhead | Measurement artifacts |
 

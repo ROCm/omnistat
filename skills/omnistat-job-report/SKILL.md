@@ -55,7 +55,7 @@ TSDB_URL="http://localhost:9090"   # the port the database is served on
 omnistat-inspect --tsdb-url $TSDB_URL job JOBID report > $SCRATCH/report.json
 
 # 2b. CSV mode (alternative)
-omnistat-inspect --csv-dir /path/to/csv/exports job JOBID report > $SCRATCH/report.json
+omnistat-inspect --csv-dir /path/to/csv/exports --cache-dir $SCRATCH/cache job JOBID report > $SCRATCH/report.json
 ```
 
 In CSV mode the export carries no GPU type, job metadata, RAS, RCCL or push-health data and no HBM temperature, so those parts of the report come back empty or `null`; say so rather than presenting them as clean.
@@ -64,7 +64,7 @@ Useful flags:
 
 | Flag | Position | Purpose |
 |------|----------|---------|
-| `--cache-dir DIR` | global (before `job`) | Persist the discovery snapshot and per-module results so repeat calls skip the day-scan and re-computation. |
+| `--cache-dir DIR` | global (before `job`) | Persist the discovery snapshot and per-module results so repeat calls skip the day-scan and re-computation. In CSV mode it also holds the parsed-CSV cache; without it, that cache is written into the CSV directory as `.omnistat-cache.pkl` (only a warning if the directory is read-only). Cached results are not refreshed when the CSV files change, so use a new cache directory after re-exporting into the same CSV directory. |
 | `--start ISO --end ISO` | `job` group (after JOBID) | Provide the job window directly to **skip job discovery** entirely (much fewer queries). Use with `--interval` when the sampling interval is known. |
 | `--interval SECONDS` | `job` group | Override discovered sampling interval. |
 | `--refresh` | `job` group | Force fresh discovery, ignoring any cached snapshot. |
@@ -113,7 +113,7 @@ Note the nesting: `variance` lives under `stats`, and both the data-collection t
 - `figure_of_merit` — list of `{name, instance, min, max, last, num_points}` or `null`
 
 ### `stats.gauges[]`
-Rows in display order. Each entry: `{source, label, name, mean, min, max, unit, n, cv, percentiles}`. `n` is the size of the population behind `cv` / `percentiles` — pooled sample count for plain gauges, per-node-rate count for counter-derived rate gauges (Network RX/TX rate). `min`/`max` are absolute sample extremes over that same population (compare with `stats.variance.by_*[].min`/`max`, which are extremes of *per-key reduced values* — see the `reduction` field there). `percentiles` is `{p5, p25, p50, p75, p95}` over the pooled population. Only metrics that were present in the data are emitted — absent metrics are simply omitted from the list.
+Rows in display order. Each entry: `{source, label, name, mean, min, max, unit, n, cv, percentiles}`, with `percentiles` as `{p5, p25, p50, p75, p95}`. For plain gauges these summarize every pooled sample: `n` is the sample count and `min`/`max` are absolute sample extremes (compare with `stats.variance.by_*[].min`/`max`, which are extremes of *per-key reduced values* — see the `reduction` field there). For the counter-derived rate rows (Network RX/TX rate, xGMI read/write rate) the population is one value per node: its counter delta, summed over its interfaces or cards, divided by the whole time the node reported. Nodes whose counter did not move are left out, and `n` counts the rest. So `mean` is the average over those nodes and `max` is the busiest node's whole-job average, not a peak sample; traffic that flowed for part of the job reads proportionally lower. Only metrics that were present in the data are emitted — absent metrics are simply omitted from the list.
 
 **Units in the JSON are each metric's native unit** (`W`, `MHz`, `°C`, `%`, `bytes`, `KiB`, `B/s`, `KiB/s`, `J`); labels are unit-free. The renderer is responsible for picking a sensible display unit per row (see "Unit selection" below).
 
@@ -225,19 +225,19 @@ Every entry, in every section, carries the same outer shape:
 
 - `reduction` names how each key's whole-job series was collapsed to the single scalar being compared (and thus what `min`/`max`/`all`/`percentiles` are extremes/values *of*):
   - `temporal_mean` — the time-average of the metric's samples (plain gauges, GPU variance).
-  - `rate` — Δtotal ÷ active duration, an average rate (counter-derived gauges like network RX/TX).
+  - `rate` — a node's Δtotal ÷ the whole time that node reported (normally the full job, not only while the counter moved), so traffic that flowed for part of the job reads proportionally lower. Network RX/TX and xGMI read/write rate rows, `by_node` only.
   - `ratio` — Δa ÷ Δb between two counters (kernel `mean_dispatch_duration_ns` = Δduration ÷ Δdispatches).
   - `total` — a single cumulative-counter delta (last − first, reset-aware) per key. Used by the counter spatial entries (every `COUNTER_LIST` metric: IO, network, vendor energy, xGMI) that now appear in `stats.variance`, grouped by `source` exactly like gauges. GPU-source counters (xGMI) additionally get `by_gpu`/`by_gpu_id` entries; non-GPU counters get only `by_node`. These render through the existing transposed `Min | Typical | Max` gauge tables with **no new section** — a `reduction: "total"` row may incidentally co-exist with a `reduction: "rate"` row for the same xGMI/network metric (different comparison basis, both CV-gated).
-- `n` is the per-key population size (number of nodes / card slots / GPUs that contributed). Same key name as `stats.gauges[].n`, but the underlying population differs (per-sample there, per-key here).
-- `cv` is the **between-key** CV across the per-key reduced values (not the same as `stats.gauges[].cv`, which is the pooled per-sample CV).
+- `n` is the per-key population size (number of nodes / card slots / GPUs that contributed). For plain gauges it differs from `stats.gauges[].n` (per-sample there, per-key here); for `rate` entries both count nodes.
+- `cv` is the **between-key** CV across the per-key reduced values. For plain gauges this is not `stats.gauges[].cv` (pooled per-sample); for `rate` entries the two are equal.
 - `unit` is the metric's native base unit (same convention as `stats.gauges[].unit`); the renderer picks a display unit per entry without consulting the gauge row.
-- `min`/`max` are the extremes across **per-key reduced values** (the reduction named by `reduction`) — not absolute sample extrema (those live in `stats.gauges[].min`/`max`). Each carries the owning key fields plus `value`.
+- `min`/`max` are the extremes across **per-key reduced values** (the reduction named by `reduction`), each with the owning key fields plus `value`. For plain gauges these are not sample extremes (those are `stats.gauges[].min`/`max`); for `rate` entries they equal the rate row's `stats.gauges[].min`/`max`.
 - `percentiles` is `{p5, p25, p50, p75, p95}` over the same per-key-value population that `cv` is computed from. Identical key shape to `stats.gauges[].percentiles`.
 - `all` is emitted when `n <= 16` (every key explicitly — at this size percentiles essentially collapse to min/max and the reader can scan every key). Slots/instances whose series are exactly 0 throughout the job (e.g. MI250X odd-card power) are filtered out and simply do not appear.
 
 Key fields per section:
 - `by_node`: `{"instance": ...}` (one per hostname).
-- `by_gpu_id`: `{"card": ...}` (one per card slot; n ≤ 8 on MI250X → always carries `all`).
+- `by_gpu_id`: `{"card": ...}` (one per card slot; n ≤ 8 on MI250X → always carries `all`). Each slot's value is the mean of that card number over every node, so on a multi-node job it does not describe a single GPU.
 - `by_gpu`: `{"instance": ..., "card": ...}` (one per individual GPU). `all`, when emitted, is a list of `{instance, card, value}` triples.
 
 A metric appears in a section iff its **between-key CV** exceeds `cv_threshold`. Empty lists mean "nothing varied along that axis". Group entries by `source` at render time to reproduce the gpu/vendor/host/network tables for `by_node` and `by_gpu`.
@@ -284,9 +284,11 @@ Render the overview table. For the GPU architecture row, derive a display name f
 
 ### Metrics Stats
 
-**Combined gauge table** — one row per entry in `stats.gauges[]`, columns `Source | Metric | Mean | Max`. Use the `label` from each entry and pick a display unit per "Unit selection" below; append the unit to the metric name (e.g. `Memory available (GiB)`, `RX rate (GB/s)`). Do **not** add `Min`, `n`, or percentile columns to this default table — those fields are available in the JSON and feed the annotation rules below when they carry signal.
+**Combined gauge table** — one row per entry in `stats.gauges[]`, columns `Source | Metric | Mean | Max`. Use the `label` from each entry and pick a display unit per "Unit selection" below; append the unit to the metric name (e.g. `Memory available (GiB)`, `RX rate (GB/s)`). Do **not** add `Min`, `n`, or percentile columns to this default table — those fields are available in the JSON and feed the annotation rules below when they carry signal. For the rate rows (Network RX/TX, xGMI read/write), Mean and Max are per-node whole-job averages; add one table note saying so, and in Distribution notes describe these rows by node (e.g. "one node averaged far more than the others"), never as spikes or peaks.
 
 **Counter totals table** — one row per entry in `stats.counters[]`, columns `Source | Metric | Total`. Same unit-selection rules.
+
+Network figures (gauges, counters and `by_node`) add up every interface a node reports, of every `device_class`, so interfaces that carry the same bytes (for example a bond and its members) each count, and there is no per-interface or over-time breakdown. When the user asks which interface carried the traffic, when, or how fast while it flowed, write `omnistat-inspect ... job <ID> timeseries --metric omnistat_network_tx_bytes --node <host> > $SCRATCH/net_tx_<host>.json` (and `omnistat_network_rx_bytes`): raw cumulative bytes per `interface` and `device_class`; the rate is the difference between consecutive samples divided by their spacing.
 
 #### Gauge distribution annotations (optional, agent discretion)
 
@@ -361,7 +363,7 @@ For the small-n case (`n ≤ 16`), keep the existing per-key table (one row per 
 #### GPU-ID variance
 If `stats.variance.by_gpu_id`, `stats.kernels.variance.by_gpu_id`, `stats.hardware_counters.variance.by_gpu_id`, **and** `stats.rccl.variance.by_gpu_id` are all empty (`[]`), write: **"All card slots behaved uniformly."** Otherwise render the gauge per-card table below when `stats.variance.by_gpu_id` is non-empty, then the folded `**Kernel mean dispatch duration**` table when `stats.kernels.variance.by_gpu_id` is non-empty, then the folded `**Hardware counter totals**` table when `stats.hardware_counters.variance.by_gpu_id` is non-empty, then the folded `**RCCL**` table when `stats.rccl.variance.by_gpu_id` is non-empty.
 
-For the gauge content (always small-n on current hardware), render a single per-card table — one row per card present in any entry's `all`, one column per entry (column header = `entry.label`). Each cell shows the slot's mean (the value from `all[card]`). Slots absent from an entry's `all` (e.g. MI250X odd cards filtered out of Power) render as a dash. Pick display units per the Unit Selection rules.
+For the gauge content (small-n unless the GPUs are partitioned: a node with more than 16 card slots, such as MI355X in QPX or CPX mode, gets `percentiles` instead of `all`, so render it like a large-n section), render a single per-card table — one row per card present in any entry's `all`, one column per entry (column header = `entry.label`). Each cell shows the slot's mean (the value from `all[card]`). Slots absent from an entry's `all` (e.g. MI250X odd cards filtered out of Power) render as a dash. Pick display units per the Unit Selection rules. On a multi-node job a slot's value averages that card over every node, so never quote it as one GPU's; name individual GPUs only from `by_gpu`.
 
 **Folded tables here follow the shared folded-table rules exactly** (one row per kernel for `**Kernel mean dispatch duration**`, one row per counter for `**Hardware counter totals**`, one row per entry for `**RCCL**`, all with `Min | Typical | Max` columns where `Typical` is the median of the entry's `all` across card slots). Only the gauge table above is per-card. Do **not** transpose the folded tables into a per-card layout — i.e. never emit `Card 0 … Card 7` (or any per-slot) columns in the folded kernel/counter tables; the per-slot values collapse into the `Min | Typical | Max` columns.
 

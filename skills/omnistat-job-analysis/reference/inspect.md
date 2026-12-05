@@ -63,7 +63,7 @@ echo "Cache directory: $SCRATCH/cache"
 CSV_DIR="/path/to/csv/exports"
 
 # 3. Discover available data
-omnistat-inspect --csv-dir $CSV_DIR db info
+omnistat-inspect --csv-dir $CSV_DIR --cache-dir $SCRATCH/cache db info
 
 # 4. Run analysis (same subcommands as TSDB mode)
 omnistat-inspect --csv-dir $CSV_DIR --cache-dir $SCRATCH/cache job JOBID info
@@ -72,6 +72,8 @@ omnistat-inspect --csv-dir $CSV_DIR --cache-dir $SCRATCH/cache job JOBID health
 ```
 
 **Note:** The `job query` subcommand (arbitrary PromQL) is not available in CSV mode — it requires a TSDB backend.
+
+CSV mode parses the export on the first call and caches the parsed series for later calls: in `--cache-dir` when given, otherwise as `.omnistat-cache.pkl` inside the CSV directory (if that directory is read-only, a warning is printed and every call parses again). Pass the same `--cache-dir` on every call, including `db info`, so nothing is written into the export directory. Results cached there are not refreshed when the CSV files change, so use a new cache directory after re-exporting into the same CSV directory.
 
 An export holds a subset of the database, so some sections come back empty or `null` because their data was not exported. Report those as not available, never as clean:
 - **One job per export.** CSV mode analyzes the whole export as the requested job, without filtering by job ID, so export each job to its own directory. `db info` lists jobs only when the export includes `rmsjob_info`, which it usually does not.
