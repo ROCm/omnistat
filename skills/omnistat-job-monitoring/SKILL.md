@@ -1,6 +1,6 @@
 ---
-name: job-monitoring
-description: Runs an HPC job under Omnistat user-mode telemetry on a SLURM cluster at the level of detail a question needs, and checks that the resulting database is complete. Covers installing Omnistat, choosing a tier (basic GPU and host telemetry, hardware counters such as FLOPS and HBM traffic, RCCL tracing, kernel tracing), the omnistat-usermode job script and ROCP_TOOL_LIBRARIES, sampling interval and scale, completeness checks (every exporter reporting, counters enabled, trace records delivered), and narrowing the next pass of a debugging or optimization loop. Use when the user wants to monitor, profile or trace a GPU job with Omnistat, add Omnistat to a batch script, or fix a collection that came back empty or incomplete. Do NOT use to summarize or diagnose a job from its existing Omnistat data; use job-report for a factual report card and job-analysis to find why the job behaved as it did.
+name: omnistat-job-monitoring
+description: Runs an HPC job under Omnistat user-mode telemetry on a SLURM cluster at the level of detail a question needs, and checks that the resulting database is complete. Covers installing Omnistat, choosing a tier (basic GPU and host telemetry, hardware counters such as FLOPS and HBM traffic, RCCL tracing, kernel tracing), the omnistat-usermode job script and ROCP_TOOL_LIBRARIES, sampling interval and scale, completeness checks (every exporter reporting, counters enabled, trace records delivered), and narrowing the next pass of a debugging or optimization loop. Use when the user wants to monitor, profile or trace a GPU job with Omnistat, add Omnistat to a batch script, or fix a collection that came back empty or incomplete. Do NOT use to summarize or diagnose a job from its existing Omnistat data; use omnistat-job-report for a factual report card and omnistat-job-analysis to find why the job behaved as it did.
 allowedPrompts:
   - tool: Bash
     prompt: check omnistat installation
@@ -18,7 +18,7 @@ allowedPrompts:
 
 Run a SLURM job under Omnistat user-mode collection at the level of detail the question needs, and prove that the database it produced is complete. The outcome is a finished job that passes the checklist in section 3, and a line in `omnistat-passes.txt` that records what was collected and where the database is.
 
-**When to use this vs job-report / job-analysis.** This skill produces data: it picks what to collect, writes or fixes the job script, and validates the collection. Once a database exists, **job-report** gives a factual snapshot of it and **job-analysis** diagnoses why the job behaved as it did. Their findings decide what the next pass collects, and that pass comes back here (section 5).
+**When to use this vs omnistat-job-report / omnistat-job-analysis.** This skill produces data: it picks what to collect, writes or fixes the job script, and validates the collection. Once a database exists, **omnistat-job-report** gives a factual snapshot of it and **omnistat-job-analysis** diagnoses why the job behaved as it did. Their findings decide what the next pass collects, and that pass comes back here (section 5).
 
 ## Bash Tool Description Convention
 
@@ -250,11 +250,11 @@ omnistat-usermode --startexporters --interval "$INTERVAL" --pushinterval 1 > omn
 # Then run 2: the template's launch-log check and application subshell, then the teardown, unchanged.
 ```
 
-`setup` checks run 2's switches and libraries before the exporters restart; when a check misses, the snippet stops VictoriaMetrics and the job ends with run 1 recorded. The final `summary` then covers run 2 with its own tier. Each run gets its own line in `omnistat-passes.txt`, with its window. Run the checklist on each run's files: run 1's in `$RUN_DIR/run1/`, run 2's in `$RUN_DIR`. Give job-report or job-analysis each run's window.
+`setup` checks run 2's switches and libraries before the exporters restart; when a check misses, the snippet stops VictoriaMetrics and the job ends with run 1 recorded. The final `summary` then covers run 2 with its own tier. Each run gets its own line in `omnistat-passes.txt`, with its window. Run the checklist on each run's files: run 1's in `$RUN_DIR/run1/`, run 2's in `$RUN_DIR`. Give omnistat-job-report or omnistat-job-analysis each run's window.
 
 ## Hand-off
 
-Tell the user: the database path (`db=` in `omnistat-passes.txt`), job ID, tier and counter profile, interval, application window and exit status, and the checklist result. Add the question the pass was meant to answer to its line in `omnistat-passes.txt`; the next pass and the analysis both need it. Keep the database on shared storage and pass the whole directory on. Next steps: **job-report** for a factual snapshot of the job, **job-analysis** to find out why it behaved as it did; their findings choose the next pass.
+Tell the user: the database path (`db=` in `omnistat-passes.txt`), job ID, tier and counter profile, interval, application window and exit status, and the checklist result. Add the question the pass was meant to answer to its line in `omnistat-passes.txt`; the next pass and the analysis both need it. Keep the database on shared storage and pass the whole directory on. Next steps: **omnistat-job-report** for a factual snapshot of the job, **omnistat-job-analysis** to find out why it behaved as it did; their findings choose the next pass.
 
 ## References
 

@@ -1,59 +1,59 @@
 {
   "evaluations": [
     {
-      "id": "omnistat-monitoring-add-to-batch",
+      "id": "omnistat-job-monitoring-add-to-batch",
       "skill_should_trigger": true,
       "prompt": "Add Omnistat to my SLURM batch script so I get per-GPU utilization, power and memory telemetry for a 16-node run of ./train.sh."
     },
     {
-      "id": "omnistat-monitoring-counters-lux",
+      "id": "omnistat-job-monitoring-counters-lux",
       "skill_should_trigger": true,
       "prompt": "I want FLOPS and HBM bandwidth hardware counters from Omnistat for my MI355X job on Lux. What goes in the config and the job script?"
     },
     {
-      "id": "omnistat-monitoring-rccl-next-run",
+      "id": "omnistat-job-monitoring-rccl-next-run",
       "skill_should_trigger": true,
       "prompt": "Our all-reduce bandwidth drops at 32 nodes. Set up the next SLURM run so Omnistat records the RCCL collectives, and tell me how to confirm the trace data actually arrived."
     },
     {
-      "id": "omnistat-monitoring-missing-exporters",
+      "id": "omnistat-job-monitoring-missing-exporters",
       "skill_should_trigger": true,
       "prompt": "At the start of my job Omnistat printed '3 of 4 exporters available' and one node is missing from the data. How do I fix the collection before I rerun?"
     },
     {
-      "id": "omnistat-monitoring-tool-libraries",
+      "id": "omnistat-job-monitoring-tool-libraries",
       "skill_should_trigger": true,
       "prompt": "I put both the Omnistat counter library and the trace library in ROCP_TOOL_LIBRARIES, but only one of them seems to load in my app. How should I set it up?"
     },
     {
-      "id": "omnistat-monitoring-next-pass",
+      "id": "omnistat-job-monitoring-next-pass",
       "skill_should_trigger": true,
       "prompt": "Our first Omnistat pass with basic telemetry on 32 nodes showed node 12 lagging. Set up a second, smaller collection pass that traces kernels on that node only, for a few minutes."
     },
     {
-      "id": "omnistat-monitoring-install-extras",
+      "id": "omnistat-job-monitoring-install-extras",
       "skill_should_trigger": true,
       "prompt": "Install Omnistat in a venv on our cluster and build its hardware counter and tracing libraries for ROCm 7.2."
     },
     {
-      "id": "omnistat-monitoring-interval",
+      "id": "omnistat-job-monitoring-interval",
       "skill_should_trigger": true,
       "prompt": "What Omnistat sampling interval should I use for RCCL tracing on a 128-node training job, and how much data will it add?"
     },
     {
-      "id": "omnistat-monitoring-not-system-mode",
+      "id": "omnistat-job-monitoring-not-system-mode",
       "skill_should_trigger": false,
       "note": "A permanent system-mode deployment scraped by Prometheus, not a user-mode collection inside a job; no Omnistat skill covers it.",
       "prompt": "Set up the Omnistat exporter as a systemd service on every compute node so our central Prometheus scrapes it every 5 seconds."
     },
     {
-      "id": "omnistat-monitoring-not-plain-slurm",
+      "id": "omnistat-job-monitoring-not-plain-slurm",
       "skill_should_trigger": false,
       "note": "A GPU batch script with no telemetry asked for; general SLURM help, not an Omnistat task.",
       "prompt": "Write a SLURM batch script that runs my MPICH application on 4 nodes with 8 GPUs each and emails me when it finishes."
     },
     {
-      "id": "omnistat-monitoring-not-collector-dev",
+      "id": "omnistat-job-monitoring-not-collector-dev",
       "skill_should_trigger": false,
       "note": "Developing Omnistat itself, not running a collection; no Omnistat skill covers it.",
       "prompt": "Add a new collector to the Omnistat source code that reads InfiniBand port error counters, and write unit tests for it."

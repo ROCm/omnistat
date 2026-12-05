@@ -1,6 +1,6 @@
 ---
-name: job-analysis
-description: Analyzes why an HPC job behaved as it did from its Omnistat data (an Omnistat database or a CSV export from omnistat-query --export), using hypothesis-driven exploration with the omnistat-inspect tool. Use it when the user asks to diagnose a job, find performance bottlenecks, stragglers or hardware issues, explain anomalies, compare a degraded job against a healthy baseline, or open an archived Omnistat database directory for querying. For a plain factual report card of what a job did, use job-report instead. To run a job under Omnistat or fix a collection, use job-monitoring.
+name: omnistat-job-analysis
+description: Analyzes why an HPC job behaved as it did from its Omnistat data (an Omnistat database or a CSV export from omnistat-query --export), using hypothesis-driven exploration with the omnistat-inspect tool. Use it when the user asks to diagnose a job, find performance bottlenecks, stragglers or hardware issues, explain anomalies, compare a degraded job against a healthy baseline, or open an archived Omnistat database directory for querying. For a plain factual report card of what a job did, use omnistat-job-report instead. To run a job under Omnistat or fix a collection, use omnistat-job-monitoring.
 allowedPrompts:
   - tool: Bash
     prompt: check for running victoriametrics
@@ -30,7 +30,7 @@ Analyze GPU telemetry data collected by Omnistat for HPC/AI workloads. This skil
 
 **What the analysis produces:** A structured report identifying performance bottlenecks, hardware issues, resource utilization patterns, and anomalies -- with all findings backed by data.
 
-**When to use this vs `job-report`.** Use **job-analysis** when you need to understand *why* a job behaved as it did — diagnosing bottlenecks, throttling, stragglers, or regressions, or comparing a degraded job against a healthy baseline. It is hypothesis-driven and iterative. If you only need a quick factual snapshot of *what* a job did (stats, energy, health, data quality) without investigation, use **job-report** instead. A common pattern is to run job-report first, then reach for job-analysis when something looks off.
+**When to use this vs `omnistat-job-report`.** Use **omnistat-job-analysis** when you need to understand *why* a job behaved as it did — diagnosing bottlenecks, throttling, stragglers, or regressions, or comparing a degraded job against a healthy baseline. It is hypothesis-driven and iterative. If you only need a quick factual snapshot of *what* a job did (stats, energy, health, data quality) without investigation, use **omnistat-job-report** instead. A common pattern is to run omnistat-job-report first, then reach for omnistat-job-analysis when something looks off.
 
 ## Tooling: omnistat-inspect
 
@@ -476,7 +476,7 @@ When presenting analysis results:
 The analysis is a **single self-contained document** so a reader needs nothing else. Order the sections as follows:
 
 1. **Findings Summary.** A short executive summary at the very top — lead with what is unusual or noteworthy (guideline 1). Render it as a single uniform bullet list of **at most 5 items**, each a short, scannable sentence (one observation per bullet; avoid long multi-clause sentences). **Do not** add a separate "Health status: OK" lead line above the list; instead fold health in as the **first bullet** (e.g. "**Health is clean** — no RAS errors, no thermal throttling, complete data collection"). When the job has health issues, that first bullet states them and is usually the most important finding. Keep it brief — full detail lives in the Detailed Findings and Analysis section below.
-2. **Detailed Findings and Analysis.** The heart of the job-analysis value-add — observations, hypotheses (clearly labeled), cross-metric reasoning, comparative analysis, and conclusions. This is where interpretation belongs: dispersion (CV), distribution shape, per-node/per-GPU outliers, and what they imply. Include the query resolution / resolution-gap note here (guideline 8): state the step/resolution used and, when the query step is much coarser than the sampling interval, which findings may be affected.
+2. **Detailed Findings and Analysis.** The heart of the omnistat-job-analysis value-add — observations, hypotheses (clearly labeled), cross-metric reasoning, comparative analysis, and conclusions. This is where interpretation belongs: dispersion (CV), distribution shape, per-node/per-GPU outliers, and what they imply. Include the query resolution / resolution-gap note here (guideline 8): state the step/resolution used and, when the query step is much coarser than the sampling interval, which findings may be affected.
 3. **Analysis Metadata** at the very end (guideline 9). This is the **single consolidated metadata + tracking table** for the whole document. Render it as one `Field | Value` table containing: Database; Report generated; Number of turns; Total queries; Total query time; Subcommands used; Query resolution; Sampling interval.
 
-A brief Findings Summary on top for quick orientation, then the detailed analysis, with the Analysis Metadata table last. If a factual report card of the same job is also wanted, produce it with the `job-report` skill rather than reproducing it here.
+A brief Findings Summary on top for quick orientation, then the detailed analysis, with the Analysis Metadata table last. If a factual report card of the same job is also wanted, produce it with the `omnistat-job-report` skill rather than reproducing it here.
