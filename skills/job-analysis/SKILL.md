@@ -120,7 +120,7 @@ After discovering the job, identify the GPU architecture from the available metr
 
 Architecture profiles are in this skill's `gpus/` directory. Read the matching profile before proceeding to data-collection and health validation.
 
-**Detection:** Use `overview.gpu_type` from the `job info` output and apply these substring rules (`MI250` or `MI200 (MCM)` → MI250X; `MI300` → MI300X). When `gpu_type` is a list, apply the rule to each element.
+**Detection:** Use `overview.gpu_type` from the `job info` output and apply these substring rules (`MI250` or `MI200 (MCM)` → MI250X; `MI300` → MI300X; `MI355` → MI355X, whose type string is `AMD Instinct MI355 OAM`, without the X). When `gpu_type` is a list, apply the rule to each element.
 
 The architecture profile contains critical information for correct interpretation of the data (e.g., which GPU cards report power, thermal throttling thresholds, RAS error block meanings).
 

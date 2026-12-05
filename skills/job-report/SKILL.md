@@ -463,20 +463,23 @@ Map `overview.gpu_type` to a canonical architecture name using these substring r
 |---|---|
 | `MI250` or `MI200 (MCM)` | `MI250X` |
 | `MI300` | `MI300X` |
+| `MI355` | `MI355X` |
 
 (`MI200 (MCM)` is used instead of bare `MI200` to avoid false-matching MI210 type strings, which also contain `MI200`.)
 
-FLOPS arrive computed in `stats.hardware_counters.flops`. To judge whether a figure is plausible, compare its per-card rate with the theoretical peak per card (an Omnistat card is one GCD on MI250X and one OAM on MI300X; dense, no sparsity):
+FLOPS arrive computed in `stats.hardware_counters.flops`. To judge whether a figure is plausible, compare its per-card rate (`active_rate_flops_per_s` ÷ the `num_series` of that precision's counters in `rows[]`, since `flops[]` sums over the cards that sampled them) with the theoretical peak per card (an Omnistat card is one GCD on MI250X and one OAM on MI300X and MI355X; dense, no sparsity):
 
 | Architecture | FP64 vector / matrix | FP32 vector / matrix | FP16, BF16 matrix | FP8 matrix | HBM bandwidth |
 |---|---|---|---|---|---|
 | MI250X (per GCD) | 24.0 / 47.9 TF/s | 24.0 / 47.9 TF/s | 191.5 TF/s | — | 1.6 TB/s |
 | MI300X (per OAM) | 81.7 / 163.4 TF/s | 163.4 / 163.4 TF/s | 1307.4 TF/s | 2614.9 TF/s | 5.3 TB/s |
+| MI355X (per OAM) | 78.6 / 78.6 TF/s | 157.3 / 157.3 TF/s | 2516.6 TF/s | 5033.2 TF/s | 8.0 TB/s |
 
 Architecture-specific rendering notes:
 
 - **MI250X** — odd cards report 0 W and the even card of each package reports the power of both GCDs; `omnistat-inspect` already filters all-zero odd-card series, so Power appears with `n=256` rather than `512` in `by_gpu`. Render `GPU Power (W)` rows as-is without a "(even cards only)" qualifier.
 - **MI300X** — no power-reporting quirk; each OAM is a single card, so Power `by_gpu` series count matches the full GPU count.
+- **MI355X** — no power-reporting quirk; each OAM is a single card, so Power `by_gpu` series count matches the full GPU count. `flops[]` has no FP8 or FP6/FP4 entries; the `SQ_INSTS_VALU_MFMA_MOPS_F8` and `_F6F4` rows in `rows[]` are matrix work that `flops[]` does not include.
 
 ## Verbose-Mode Rendering Rule
 

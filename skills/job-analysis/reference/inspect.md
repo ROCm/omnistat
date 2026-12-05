@@ -146,7 +146,7 @@ omnistat-inspect --tsdb-url $TSDB_URL --cache-dir $SCRATCH/cache job JOBID times
 `timeseries` exports **raw** series (no aggregation, no rate). **Derived metrics
 over time** — FLOPS, HBM bandwidth, and L1/L2 cache hit rate — are computed via the
 `query` subcommand using the ready-to-run PromQL documented in the architecture
-profile in this skill's `gpus/` directory (`gpus/mi250x.md`, `gpus/mi300x.md`); the formulas are arch-specific (e.g.
+profile in this skill's `gpus/` directory (`gpus/mi250x.md`, `gpus/mi300x.md`, `gpus/mi355x.md`); the formulas are arch-specific (e.g.
 MI300X includes F8/F6F4 matrix precisions, MI250X does not). This derived-over-time
 path is **TSDB-only** (CSV exports have no PromQL engine).
 
