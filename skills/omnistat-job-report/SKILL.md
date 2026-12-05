@@ -288,7 +288,7 @@ Render the overview table. For the GPU architecture row, derive a display name f
 
 **Counter totals table** — one row per entry in `stats.counters[]`, columns `Source | Metric | Total`. Same unit-selection rules.
 
-Network figures (gauges, counters and `by_node`) add up every interface a node reports, of every `device_class`, so interfaces that carry the same bytes (for example a bond and its members) each count, and there is no per-interface or over-time breakdown. When the user asks which interface carried the traffic, when, or how fast while it flowed, write `omnistat-inspect ... job <ID> timeseries --metric omnistat_network_tx_bytes --node <host> > $SCRATCH/net_tx_<host>.json` (and `omnistat_network_rx_bytes`): raw cumulative bytes per `interface` and `device_class`; the rate is the difference between consecutive samples divided by their spacing.
+Network figures (gauges, counters and `by_node`) add up every interface a node reports, of every `device_class`, and have no per-interface or over-time breakdown. When the user asks which interface carried the traffic, when, or how fast while it flowed, write `omnistat-inspect ... job <ID> timeseries --metric omnistat_network_tx_bytes --node <host> > $SCRATCH/net_tx_<host>.json` (and `omnistat_network_rx_bytes`): raw cumulative bytes per `interface` and `device_class`; the rate is the difference between consecutive samples divided by their spacing.
 
 #### Gauge distribution annotations (optional, agent discretion)
 

@@ -236,7 +236,7 @@ The `variance` block exposes three groupings, from coarse to fine:
 **Network/host guidance:**
 - Network and host gauges appear in `by_node`; compare per-node uniformity (CV) — low CV with all nodes equally affected points to systemic causes (topology, congestion); high CV points to node-specific issues
 - If a counter total (e.g., network bytes) differs between jobs but `by_node` CV is low, the difference is systemic rather than localized to a few nodes
-- Network rates (`stats.gauges` rows and `by_node` `rate` entries) are per-node whole-job averages summed over every interface and `device_class` (interfaces that carry the same bytes, such as a bond and its members, each count), so traffic that flowed for part of the job reads proportionally lower; never quote them as the rate while traffic flowed. For that rate, and for which interface carried the traffic and when, export `job JOBID timeseries --metric omnistat_network_tx_bytes --node <host>` (and `omnistat_network_rx_bytes`) to a file: raw cumulative bytes per `interface` and `device_class`; divide the difference between consecutive samples by their spacing
+- Network rates (`stats.gauges` rows and `by_node` `rate` entries) are per-node whole-job averages summed over every interface and `device_class`, so traffic that flowed for part of the job reads proportionally lower; never quote them as the rate while traffic flowed. For that rate, and for which interface carried the traffic and when, export `job JOBID timeseries --metric omnistat_network_tx_bytes --node <host>` (and `omnistat_network_rx_bytes`) to a file: raw cumulative bytes per `interface` and `device_class`; divide the difference between consecutive samples by their spacing
 
 #### Gate check before proceeding
 
