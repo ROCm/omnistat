@@ -35,6 +35,7 @@ import requests
 from omnistat.inspect.backend.tsdb import TsdbDataSource
 from omnistat.inspect.job.context import JobContext
 from omnistat.inspect.job.core import Job
+from omnistat.inspect.job.health import Health
 from omnistat.inspect.job.stats import Stats
 from omnistat.utils import readConfig
 
@@ -176,3 +177,18 @@ def test_trace_totals_without_opening_zero():
     stats = Stats(ds)
     assert {r["kernel"]: r["dispatches"] for r in stats._kernels()["top"]} == {"steady": 6000, "oneshot": 5000}
     assert stats._rccl()["total_calls"] == 1564
+
+
+def test_ras_errors_in_the_window():
+    """RAS indicators count errors near the job's end, but not a count from before the job."""
+    jobid, host = new_jobid(), f"node-{new_jobid()}"
+    t0 = int(time.time()) - 7200 + 0.25
+    times = [t0 + 10 * i for i in range(60)]  # 590 s: the last 60 s grid point is at 540 s
+    ras = {"0": [(t, 2 * (t > t0 + 575)) for t in times], "1": [(t, 5) for t in times]}  # card 1 had 5 before the job
+    series = node_series(jobid, host, times, 10)
+    series += [("rocm_ras_umc_correctable_count", {"instance": host, "card": c}, p) for c, p in ras.items()]
+    import_series(series)
+
+    ds = TsdbDataSource(URL)
+    assert ds.discover_job(jobid)
+    assert {i["card"]: i["delta"] for i in Health(ds)._check_ras()} == {"0": 2}

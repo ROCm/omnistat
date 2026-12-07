@@ -60,7 +60,7 @@ class Info(Module):
         }
 
     def _annotations(self) -> list[str]:
-        results = self._try_query("rmsjob_annotations", self.ds.coarse_step())
+        results = self._try(self.ds.job_query, "rmsjob_annotations", self.ds.coarse_step())
         seen: set[str] = set()
         out: list[str] = []
         for r in results:
@@ -72,7 +72,7 @@ class Info(Module):
         return out
 
     def _fom(self) -> list[dict] | None:
-        results = self._try_query("omnistat_fom", self.ds.coarse_step())
+        results = self._try(self.ds.job_query, "omnistat_fom", self.ds.coarse_step())
         entries: list[dict] = []
         for m, values in self._iter_series(results):
             entries.append(

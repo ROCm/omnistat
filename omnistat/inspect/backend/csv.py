@@ -53,6 +53,11 @@ logger = logging.getLogger(__name__)
 CACHE_FILENAME = ".omnistat-cache.pkl"
 CACHE_VERSION = 1
 
+# series_rollups functions other than increase and increase_pure, on a series' rows in the window.
+_ROLLUPS = {
+    "delta_prometheus": lambda ts, values: values[-1] - values[0],
+}
+
 
 class CsvDataSource(DataSource):
     """DataSource backed by ``omnistat-query --export`` CSV files."""
@@ -273,24 +278,29 @@ class CsvDataSource(DataSource):
         return results
 
     def series_rollups(self, metric, func, since=None, end_pad=0.0):
-        """``increase`` or ``increase_pure``, the only rollups here and the same, on each series' arrays.
+        """``func`` on each series' rows in the window.
 
-        A series counts from its last row before the window, or from zero
-        without one, and its restarts are summed.
+        ``increase`` and ``increase_pure``, the same here, count from the
+        series' last row before the window, or from zero without one, and sum
+        its restarts.
         """
-        assert func in ("increase", "increase_pure"), func
         t0 = time.monotonic()
         begin = (since or self.start_time).timestamp()
         end = self.end_time.timestamp() + end_pad
         out = []
         for s in self._iter_metric(metric):
             ts, values = s["timestamps"], s["values"]
-            window = values[(ts >= begin) & (ts <= end)]
-            if len(window):
+            keep = (ts >= begin) & (ts <= end)
+            if not keep.any():
+                continue
+            if func in ("increase", "increase_pure"):
                 before = values[ts < begin][-1:]
-                values = np.concatenate((before if len(before) else [0.0], window))
+                values = np.concatenate((before if len(before) else [0.0], values[keep]))
                 steps = np.diff(values)
-                out.append((s["metric"], float(np.where(steps >= 0, steps, values[1:]).sum())))
+                value = np.where(steps >= 0, steps, values[1:]).sum()
+            else:
+                value = _ROLLUPS[func](ts[keep], values[keep])
+            out.append((s["metric"], float(value)))
         self.ledger.record(f"csv:{func}({metric})", "n/a", time.monotonic() - t0, len(out))
         return out
 

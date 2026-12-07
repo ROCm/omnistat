@@ -95,14 +95,14 @@ class Health(Module):
         }
 
     def _fetch_per_node_timestamps(self, step: float) -> list[dict]:
-        results = self._try_query("rmsjob_info", step, join=False)
+        results = self._try(self.ds.job_query, "rmsjob_info", step, join=False)
         if results and any(r.get("values") for r in results):
             return results
         for metric in (
             "rocm_utilization_percentage",
             "omnistat_host_cpu_aggregate_core_utilization",
         ):
-            results = self._try_query(metric, step)
+            results = self._try(self.ds.job_query, metric, step)
             if results:
                 return results
         return []
@@ -154,20 +154,17 @@ class Health(Module):
         return step
 
     def _check_ras(self) -> list[dict]:
+        """RAS counters that rose in the window: last minus first raw sample, per card.
+
+        Not ``increase()``: a constant count from before the job is no new
+        error, and a drop (driver reload) is ignored.
+        """
         out: list[dict] = []
-        names = self._try_label_values("__name__", metric="rocm_ras_.*")
+        names = self._try(self.ds.label_values, "__name__", metric="rocm_ras_.*")
         for name in names:
-            results = self._try_query(name, self.ds.coarse_step())
-            for r in results:
-                values = r.get("values", [])
-                if not values:
-                    continue
-                s = float(values[0][1]) if values[0][1] != "NaN" else 0.0
-                e = float(values[-1][1]) if values[-1][1] != "NaN" else 0.0
-                delta = e - s
+            for m, delta in self._try(self.ds.series_rollups, name, "delta_prometheus"):
                 if delta <= 0:
                     continue
-                m = r.get("metric", {})
                 out.append(
                     {
                         "category": "ras",
@@ -180,7 +177,7 @@ class Health(Module):
         return out
 
     def _check_thermal(self, step: float) -> list[dict]:
-        results = self._try_query("rocm_temperature_celsius", step)
+        results = self._try(self.ds.job_query, "rocm_temperature_celsius", step)
         out: list[dict] = []
         for m, values in self._iter_series(results):
             max_value = max(values)
@@ -201,7 +198,7 @@ class Health(Module):
         push_interval = self._discover_push_interval()
         if push_interval is None:
             return []
-        results = self._try_query("omnistat_perf_push_background_seconds", step)
+        results = self._try(self.ds.job_query, "omnistat_perf_push_background_seconds", step)
         if not results:
             return []
 
@@ -258,7 +255,7 @@ class Health(Module):
         }
 
     def _discover_push_interval(self) -> float | None:
-        results = self._try_label_values("push_interval_secs", metric="omnistat_info")
+        results = self._try(self.ds.label_values, "push_interval_secs", metric="omnistat_info")
         for v in results:
             try:
                 return float(v)

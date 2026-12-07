@@ -217,22 +217,12 @@ class Module:
     # Safe-query helpers
     # ------------------------------------------------------------------
 
-    def _try_query(self, metric, step, *, literal_filters=None, regex_filters=None, join=True):
-        """job_query that returns [] (and logs) instead of raising."""
+    def _try(self, fn, *args, **kwargs):
+        """``fn(*args, **kwargs)``, or [] (logged) when it raises."""
         try:
-            return self.ds.job_query(
-                metric, step, literal_filters=literal_filters, regex_filters=regex_filters, join=join
-            )
+            return fn(*args, **kwargs)
         except Exception as exc:
-            logger.warning("%s query failed: %s", metric, exc)
-            return []
-
-    def _try_label_values(self, label, *, metric=None):
-        """label_values that returns [] (and logs) instead of raising."""
-        try:
-            return self.ds.label_values(label, metric=metric)
-        except Exception as exc:
-            logger.warning("%s discovery failed: %s", label, exc)
+            logger.warning("%s%s failed: %s", fn.__name__, args, exc)
             return []
 
     @staticmethod
