@@ -1461,6 +1461,16 @@ class TestHealth:
         assert dc["total_gaps"] == 1
         assert dc["deactivation_stagger_seconds"] == 210.0  # node1 ends 230, node2 ends 20
 
+    def test_data_collection_query_error_raises(self, job_ds):
+        """A failed data-collection query fails the command rather than reporting no nodes."""
+
+        def fail():
+            raise RuntimeError("too many points")
+
+        job_ds.job_sample_times = fail
+        with pytest.raises(RuntimeError, match="too many points"):
+            Health(job_ds).build()
+
     def test_health_indicators(self, job_ds):
         """Thermal (>=90 C) and RAS (increasing error counter) indicators fire."""
         indicators = Health(job_ds).build()["health"]["indicators"]

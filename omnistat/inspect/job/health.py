@@ -55,7 +55,7 @@ class Health(Module):
         median spacing across nodes when longer (data without an interval
         label, or ``--interval`` below the real one).
         """
-        times = self._try(self.ds.job_sample_times)
+        times = self.ds.job_sample_times()
 
         if not times:
             return {
