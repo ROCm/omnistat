@@ -272,6 +272,28 @@ class CsvDataSource(DataSource):
         )
         return results
 
+    def series_rollups(self, metric, func, since=None, end_pad=0.0):
+        """``increase`` or ``increase_pure``, the only rollups here and the same, on each series' arrays.
+
+        A series counts from its last row before the window, or from zero
+        without one, and its restarts are summed.
+        """
+        assert func in ("increase", "increase_pure"), func
+        t0 = time.monotonic()
+        begin = (since or self.start_time).timestamp()
+        end = self.end_time.timestamp() + end_pad
+        out = []
+        for s in self._iter_metric(metric):
+            ts, values = s["timestamps"], s["values"]
+            window = values[(ts >= begin) & (ts <= end)]
+            if len(window):
+                before = values[ts < begin][-1:]
+                values = np.concatenate((before if len(before) else [0.0], window))
+                steps = np.diff(values)
+                out.append((s["metric"], float(np.where(steps >= 0, steps, values[1:]).sum())))
+        self.ledger.record(f"csv:{func}({metric})", "n/a", time.monotonic() - t0, len(out))
+        return out
+
     def label_values(self, label, metric=None, match_filters=None, start=None, end=None):
         # ``start``/``end`` are accepted for signature parity with the TSDB
         # backend but ignored: a CSV export has no server-side time window, so

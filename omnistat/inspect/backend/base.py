@@ -233,7 +233,41 @@ class DataSource(ABC):
         results = self.job_query(metric, self.auto_step(), literal_filters=literal_filters, regex_filters=regex_filters)
         return compute.per_key_increase(results, key_labels)
 
+    # -- Trace counters (kernel and RCCL tracing) ---------------------------
+
+    def end_tail(self) -> float:
+        """Seconds to read past a discovered window's end, for samples of the collectors' final flush.
+
+        Zero for a --start/--end window: later samples belong to the next one.
+        """
+        return 2.0 * max(self.sampling_interval or 1.0, 1.0) if self.end_is_last_sample else 0.0
+
+    def trace_increase(self, metric: str, key_labels: tuple[str, ...]) -> dict[tuple, float]:
+        """Per-key increase of a trace counter in the window, summed over series.
+
+        A discovered window counts each series from zero with ``increase_pure``,
+        up to two intervals past the end for the exporter's final flush. A
+        --start/--end window uses ``increase()`` over ``(start, end]``, so
+        adjacent phases add up; it needs series that open at zero, which
+        collectors up to 1.16 do not write, so their phases may be undercounted.
+        Keys with nothing counted are left out.
+        """
+        since = None if self.end_is_last_sample else self.start_time + timedelta(milliseconds=1)
+        func = "increase" if since else "increase_pure"
+        out: dict[tuple, float] = {}
+        for labels, value in self.series_rollups(metric, func, since=since, end_pad=self.end_tail()):
+            if value > 0:
+                key = tuple(labels.get(label, "unknown") for label in key_labels)
+                out[key] = out.get(key, 0.0) + value
+        return out
+
     # -- Abstract API -------------------------------------------------------
+
+    @abstractmethod
+    def series_rollups(
+        self, metric: str, func: str, since: datetime | None = None, end_pad: float = 0.0
+    ) -> list[tuple[dict[str, str], float]]:
+        """Per-series ``(labels, value)`` of the rollup ``func`` over ``[since or start_time, end_time + end_pad]``."""
 
     @abstractmethod
     def discover_job(self, jobid: str) -> bool: ...

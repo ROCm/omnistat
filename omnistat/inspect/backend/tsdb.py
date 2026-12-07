@@ -46,6 +46,10 @@ from omnistat.inspect.helpers import build_jobs_summary
 # Seconds each request may take.
 QUERY_TIMEOUT = 120
 
+# Step of rollups' instant queries, in seconds: VictoriaMetrics looks this far
+# back for the sample before their window.
+_LOOKBEHIND = 300
+
 
 def _escape_label_value(v: str) -> str:
     """Escape a value for use inside a double-quoted PromQL label matcher."""
@@ -218,6 +222,22 @@ class TsdbDataSource(DataSource):
 
     def get_label_for_series(self, metric: str) -> str:
         return "instance"
+
+    def series_rollups(self, metric, func, since=None, end_pad=0.0):
+        """One instant ``func(metric[W])`` at the window's end, joined on the job's nodes.
+
+        ``W`` is 1 ms longer than the window, as VictoriaMetrics windows are
+        open on the left. It reads the samples of a range query over the window
+        but returns one point per series.
+        """
+        at = self.end_time + timedelta(seconds=end_pad)
+        window = f"[{round((at - (since or self.start_time)).total_seconds() * 1000) + 1}ms]"
+        scope = f"max by (instance) (last_over_time({self._job_selector()}{window}))"
+        # VictoriaMetrics v1.109's increase_pure(m[W]) also counts the last value of a session ended before the window.
+        rollup = f'aggr_over_time(("{func}"), ' if func == "increase_pure" else f"{func}("
+        promql = f"{rollup}{metric}{window}) * on (instance) group_left() ({scope})"
+        rows = self._query_range(promql, at, at, _LOOKBEHIND)
+        return [(r["metric"], float(r["values"][-1][1])) for r in rows]
 
     # ------------------------------------------------------------------
     # Counter increase (server-side reset-aware totals)

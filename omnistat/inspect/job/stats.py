@@ -232,15 +232,12 @@ class Stats(Module):
     _KERNEL_KEY_LABELS = ("instance", "card", "kernel")
 
     def _kernels(self) -> dict | None:
+        """Kernel-trace rollup, or ``None`` when no kernel ran in the window."""
         ds = self.ds
-        step = ds.coarse_step()
-        dur = ds.job_query(constants.KERNEL_DURATION_METRIC, step)
-        if not dur:
+        dur_deltas = ds.trace_increase(constants.KERNEL_DURATION_METRIC, self._KERNEL_KEY_LABELS)
+        if not dur_deltas:
             return None
-        cnt = ds.job_query(constants.KERNEL_COUNT_METRIC, step)
-
-        dur_deltas = compute.per_key_counter_deltas(dur, self._KERNEL_KEY_LABELS)
-        cnt_deltas = compute.per_key_counter_deltas(cnt, self._KERNEL_KEY_LABELS)
+        cnt_deltas = ds.trace_increase(constants.KERNEL_COUNT_METRIC, self._KERNEL_KEY_LABELS)
 
         per_kernel_dur: dict[str, float] = {}
         per_kernel_cnt: dict[str, float] = {}
@@ -249,15 +246,12 @@ class Stats(Module):
         for (_inst, _card, kernel), c in cnt_deltas.items():
             per_kernel_cnt[kernel] = per_kernel_cnt.get(kernel, 0.0) + c
 
-        if not per_kernel_dur:
-            return None
-
         total_duration_ns = float(sum(per_kernel_dur.values()))
         total_dispatches = int(round(sum(per_kernel_cnt.values())))
 
         late = 0
         for metric in constants.KERNEL_LATE_METRICS:
-            late += int(round(sum(compute.counter_deltas(ds.job_query(metric, step)))))
+            late += int(round(sum(ds.trace_increase(metric, ("instance",)).values())))
 
         rows: list[dict] = []
         for kernel, d in per_kernel_dur.items():
@@ -275,7 +269,7 @@ class Stats(Module):
         top = rows if self.p.verbose else rows[: constants.TOP_KERNELS_LIMIT]
 
         top_names = [r["kernel"] for r in top]
-        variance = self._kernel_variance(top_names, dur_deltas, cnt_deltas, step)
+        variance = self._kernel_variance(top_names, dur_deltas, cnt_deltas)
 
         return {
             "num_kernels": len(per_kernel_dur),
@@ -313,17 +307,20 @@ class Stats(Module):
             if entry:
                 bucket.append(entry)
 
-    def _kernel_variance(self, top, dur_deltas, cnt_deltas, step) -> dict:
+    def _kernel_variance(self, top, dur_deltas, cnt_deltas) -> dict:
         meta = self._KERNEL_VAR_META
         by_node, by_gpu_id, by_gpu = [], [], []
+        # Each listed kernel's (instance, card, duration), in one pass over the keys.
+        per_kernel: dict[str, list[tuple]] = {kernel: [] for kernel in top}
+        for (inst, card, kernel), d in dur_deltas.items():
+            if kernel in per_kernel:
+                per_kernel[kernel].append((inst, card, d))
         for kernel in top:
             per_gpu: dict[tuple, float] = {}
             node_dur: dict[str, float] = {}
             node_cnt: dict[str, float] = {}
-            for (inst, card, k), d in dur_deltas.items():
-                if k != kernel:
-                    continue
-                c = cnt_deltas.get((inst, card, k), 0.0)
+            for inst, card, d in per_kernel[kernel]:
+                c = cnt_deltas.get((inst, card, kernel), 0.0)
                 if c <= 0:
                     continue
                 per_gpu[(inst, card)] = d / c
@@ -374,15 +371,10 @@ class Stats(Module):
         Label and metric semantics are documented in ``docs/metrics.md``; byte
         fields carry ``_logical_`` because the underlying metric is message
         size rather than wire volume.
-
-        Series with fewer than two samples are skipped by
-        :func:`compute.per_key_increase`, so on the CSV and per-key fallback
-        paths ``total_calls`` approaches but does not exactly equal the number
-        of calls made.
         """
         ds = self.ds
-        calls = ds.counter_increase(constants.RCCL_COLLECTIVE_COUNT_METRIC, self._RCCL_COLLECTIVE_KEY_LABELS)
-        comm_created = ds.counter_increase(constants.RCCL_COMM_CREATED_METRIC, self._RCCL_COMM_CREATED_KEY_LABELS)
+        calls = ds.trace_increase(constants.RCCL_COLLECTIVE_COUNT_METRIC, self._RCCL_COLLECTIVE_KEY_LABELS)
+        comm_created = ds.trace_increase(constants.RCCL_COMM_CREATED_METRIC, self._RCCL_COMM_CREATED_KEY_LABELS)
 
         # Gate on both: a job that created communicators and then died before
         # any collective is exactly the rank-skew failure worth seeing.
@@ -390,12 +382,10 @@ class Stats(Module):
             return None
 
         nbytes = (
-            ds.counter_increase(constants.RCCL_COLLECTIVE_BYTES_METRIC, self._RCCL_COLLECTIVE_KEY_LABELS)
-            if calls
-            else {}
+            ds.trace_increase(constants.RCCL_COLLECTIVE_BYTES_METRIC, self._RCCL_COLLECTIVE_KEY_LABELS) if calls else {}
         )
-        init = ds.counter_increase(constants.RCCL_COMM_INIT_DURATION_METRIC, ("instance", "card"))
-        late = int(round(sum(v[0] for v in ds.counter_increase(constants.RCCL_LATE_METRIC, ("instance",)).values())))
+        init = ds.trace_increase(constants.RCCL_COMM_INIT_DURATION_METRIC, ("instance", "card"))
+        late = int(round(sum(ds.trace_increase(constants.RCCL_LATE_METRIC, ("instance",)).values())))
 
         # Project the six-part key onto each axis independently; no cross
         # product is emitted.
@@ -406,11 +396,11 @@ class Stats(Module):
         gpus: set[tuple] = set()
         for key, value in calls.items():
             inst, card, collective, datatype, bucket, comm_size = key
-            nb = nbytes.get(key, (0.0, 0.0, True))[0]
+            nb = nbytes.get(key, 0.0)
             gpus.add((inst, card))
             for table, label in ((per_collective, collective), (per_bucket, bucket), (per_datatype, datatype)):
                 row = table.setdefault(label, [0.0, 0.0])
-                row[0] += value[0]
+                row[0] += value
                 row[1] += nb
             comm_sizes.setdefault(collective, set()).add(comm_size)
         gpus.update(init.keys())
@@ -469,14 +459,13 @@ class Stats(Module):
         """Communicator-creation rollup, or ``None`` when nothing was traced.
 
         With no creations counted the mean is ``None`` rather than 0.0, which
-        would read as instantaneous creation; rows with no creations are dropped
-        from ``by_nranks``.
+        would read as instantaneous creation.
         """
         if not comm_created and not init:
             return None
         per_nranks: dict[str, float] = {}
         for (_inst, _card, nranks), value in comm_created.items():
-            per_nranks[nranks] = per_nranks.get(nranks, 0.0) + value[0]
+            per_nranks[nranks] = per_nranks.get(nranks, 0.0) + value
         # Numeric order; non-numeric labels such as "unknown" sort last.
         by_nranks = [
             {"nranks": n, "created": int(round(c))}
@@ -484,10 +473,9 @@ class Stats(Module):
                 per_nranks.items(),
                 key=lambda kv: (not kv[0].isdigit(), int(kv[0]) if kv[0].isdigit() else 0),
             )
-            if round(c) > 0
         ]
         created = sum(r["created"] for r in by_nranks)
-        init_total = sum(v[0] for v in init.values())
+        init_total = sum(init.values())
         return {
             "created": created,
             "by_nranks": by_nranks,
@@ -510,7 +498,7 @@ class Stats(Module):
         per_collective_gpu: dict[str, dict[tuple, float]] = {}
         for (inst, card, collective, _dt, _bucket, _cs), value in calls.items():
             gpu = per_collective_gpu.setdefault(collective, {})
-            gpu[(inst, card)] = gpu.get((inst, card), 0.0) + value[0]
+            gpu[(inst, card)] = gpu.get((inst, card), 0.0) + value
 
         for collective in sorted(per_collective_gpu):
             per_gpu = per_collective_gpu[collective]
@@ -529,9 +517,7 @@ class Stats(Module):
         # Init wait is compared per GCD only: summing or averaging wait time
         # over a node or card slot misattributes a single late rank.
         meta = self._RCCL_INIT_VAR_META
-        entry = self._variance_entry(
-            meta["name"], ("instance", "card"), {k: v[0] for k, v in init.items()}, meta=meta, reduction="total"
-        )
+        entry = self._variance_entry(meta["name"], ("instance", "card"), init, meta=meta, reduction="total")
         if entry:
             by_gpu.append(entry)
 

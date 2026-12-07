@@ -586,6 +586,9 @@ class _StubSource(DataSource):
     def agg_by_label(self, metric, label, step, literal_filters=None, regex_filters=None):
         return {}
 
+    def series_rollups(self, metric, func, since=None, end_pad=0.0):
+        return []
+
     def get_label_for_series(self, metric):
         return "instance"
 
@@ -1178,6 +1181,17 @@ class TestJobStats:
             {"kernel": "gemm", "total_duration_ns": 4000.0, "dispatches": 20, "mean_duration_ns": 200.0}
         ]
 
+    def test_trace_totals_csv(self, kernel_ds, tmp_path):
+        """Over the export a kernel series counts from zero and across a restart; after --start, from its row before."""
+        labels = {"instance": "node1", "card": "0", "kernel": "k"}
+        metrics = ("omnistat_kernel_dispatch_count", "omnistat_kernel_total_duration_ns")
+        _write_csv(tmp_path / "k.csv", [{"metric": m, **labels} for m in metrics], [0, 100, 230], [[4, 1, 7]] * 2)
+        ds = CsvDataSource(str(tmp_path))
+        assert ds.discover_job("job1")
+        assert {r["kernel"]: r["dispatches"] for r in Stats(ds)._kernels()["top"]} == {"gemm": 20, "k": 11}
+        ds.bind_context(JobContext("job1", _BASE + timedelta(seconds=100), ds.end_time, None))
+        assert {r["kernel"]: r["dispatches"] for r in Stats(ds)._kernels()["top"]} == {"gemm": 20, "k": 6}
+
     def test_kernel_variance_axes(self, kernel_ds):
         """Mean dispatch duration is a ratio of sums, gated per axis.
 
@@ -1225,18 +1239,18 @@ class TestJobStats:
 
 
 class _RcclSource(_StubSource):
-    """Serves canned ``counter_increase`` deltas, keyed by metric name.
+    """Serves canned ``trace_increase`` totals, keyed by metric name.
 
-    ``_rccl()`` reads RCCL data only through ``counter_increase``, so tests can
-    hand it per-key deltas directly instead of going through a backend.
+    ``_rccl()`` reads RCCL data only through ``trace_increase``, so tests can
+    hand it per-key totals directly instead of going through a backend.
     """
 
     def __init__(self, per_metric):
         super().__init__()
         self._per_metric = per_metric
 
-    def counter_increase(self, metric, key_labels, literal_filters=None, regex_filters=None):
-        return {key: (delta, 230.0, True) for key, delta in self._per_metric.get(metric, {}).items()}
+    def trace_increase(self, metric, key_labels):
+        return self._per_metric.get(metric, {})
 
 
 def _rccl(per_metric):
@@ -1352,16 +1366,9 @@ class TestStatsRccl:
 
     def test_mean_init_unknown_without_creations(self):
         """Init time with no creation count gives an unknown mean, not zero."""
-        comms = Stats._rccl_communicators({}, {("n1", "0"): (5e9, 10.0, True)})
+        comms = Stats._rccl_communicators({}, {("n1", "0"): 5e9})
         assert (comms["created"], comms["mean_init_duration_ns"]) == (0, None)
         assert comms["init_total_duration_ns"] == 5e9
-
-    def test_zero_delta_nranks_rows_dropped(self):
-        comms = Stats._rccl_communicators(
-            {("n1", "0", "8"): (0.0, 10.0, True), ("n1", "0", "2"): (3.0, 10.0, True)},
-            {},
-        )
-        assert comms["by_nranks"] == [{"nranks": "2", "created": 3}]
 
 
 # ---------------------------------------------------------------------------

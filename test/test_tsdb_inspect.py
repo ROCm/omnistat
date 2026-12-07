@@ -100,3 +100,79 @@ def test_window_reads_the_last_sample():
     assert ds.discover_job(jobid)
     assert totals(ds)[1:] == (1198, 1198)
     assert totals(explicit(jobid, a[100], a[200] + 0.9))[:2] == (202, 200)
+
+
+def trace_points(edge, interval, bins):
+    """A trace counter session that opens at zero, one interval before its first bin, then the running total of ``{bin: n}``.
+
+    Bin ``j`` is stamped at the end of its interval, ``edge + j * interval``.
+    """
+    points, total = [(edge + (min(bins) - 1) * interval, 0)], 0
+    for j in sorted(bins):
+        total += bins[j]
+        points.append((edge + j * interval, total))
+    return points
+
+
+@pytest.mark.parametrize("interval", [1, 10])
+def test_trace_totals(interval):
+    """Kernel and RCCL totals: whole job with its final flush, and a phase from a bin stamp."""
+    jobid, host = new_jobid(), f"node-{new_jobid()}"
+    edge = (int(time.time()) - 7200) // 60 * 60
+    # Job samples 0.725 intervals after each bin edge. At 10 s the one-shot's opening zero is 7.25 s before the job:
+    # VictoriaMetrics before v1.140 reads it only with the 300 s rollup step, so check that step on v1.109.
+    times = [edge + (j + 0.725) * interval for j in range(61)]
+    kernels = {
+        "steady": {j: 100 for j in range(1, 61)},
+        "oneshot": {1: 5000},  # in the job's first bin
+        "phase": {j: 7 for j in range(41, 46)},  # opened inside the phase
+        "flush": {62: 9},  # final flush, after the last job sample
+    }
+    series = node_series(jobid, host, times, interval)
+    for kernel, bins in kernels.items():
+        labels = {"instance": host, "card": "0", "kernel": kernel}
+        points = trace_points(edge, interval, bins)
+        series.append(("omnistat_kernel_dispatch_count", labels, points))
+        series.append(("omnistat_kernel_total_duration_ns", labels, [(t, 1000 * v) for t, v in points]))
+    series.append(("omnistat_kernel_late_records", {"instance": host}, trace_points(edge, interval, {1: 2, 62: 1})))
+    labels = {"instance": host, "card": "0", "collective": "AllReduce", "datatype": "f32", "size_bucket": "4K"}
+    calls = trace_points(edge, interval, {j: 10 for j in range(1, 31)})
+    calls += trace_points(edge, interval, {j: 20 for j in range(33, 63)})  # after a restart
+    series.append(("omnistat_rccl_collective_count", {**labels, "comm_size": "8"}, calls))
+    import_series(series)
+
+    def totals(ds):
+        stats = Stats(ds)
+        kernels = stats._kernels()
+        out = {r["kernel"]: r["dispatches"] for r in kernels["top"]}
+        return {**out, "late": kernels["late_records"], "rccl": stats._rccl()["total_calls"]}
+
+    ds = TsdbDataSource(URL)
+    assert ds.discover_job(jobid)
+    assert totals(ds) == {"steady": 6000, "oneshot": 5000, "phase": 35, "flush": 9, "late": 3, "rccl": 900}
+    phase = explicit(jobid, edge + 36 * interval, times[60])
+    assert totals(phase) == {"steady": 2400, "phase": 35, "late": 0, "rccl": 480}
+
+
+def test_trace_totals_without_opening_zero():
+    """A whole job counts series that begin at their first bin, as collectors up to 1.16 write them, from zero."""
+    jobid, host = new_jobid(), f"node-{new_jobid()}"
+    edge = (int(time.time()) - 7200) // 60 * 60
+    series = node_series(jobid, host, [edge + (j + 0.725) * 10 for j in range(61)], 10)
+    # The steady kernel's series also holds an earlier job's session, ended a minute before this one. With a window
+    # longer than the 300 s rollup step, VictoriaMetrics v1.109's increase_pure(m[W]) counts that session too.
+    earlier = {"steady": [(edge - 120 + 10 * j, 500 * j) for j in range(7)], "oneshot": []}
+    for kernel, bins in (("steady", {j: 100 for j in range(1, 61)}), ("oneshot", {1: 5000})):
+        points = earlier[kernel] + trace_points(edge, 10, bins)[1:]
+        for metric in ("omnistat_kernel_dispatch_count", "omnistat_kernel_total_duration_ns"):
+            series.append((metric, {"instance": host, "card": "0", "kernel": kernel}, points))
+    labels = {"instance": host, "card": "0", "collective": "AllReduce", "datatype": "f32", "size_bucket": "4K"}
+    calls = trace_points(edge, 10, {3: 1564})[1:]  # one burst
+    series.append(("omnistat_rccl_collective_count", {**labels, "comm_size": "8"}, calls))
+    import_series(series)
+
+    ds = TsdbDataSource(URL)
+    assert ds.discover_job(jobid)
+    stats = Stats(ds)
+    assert {r["kernel"]: r["dispatches"] for r in stats._kernels()["top"]} == {"steady": 6000, "oneshot": 5000}
+    assert stats._rccl()["total_calls"] == 1564
