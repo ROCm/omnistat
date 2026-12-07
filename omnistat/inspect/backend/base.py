@@ -121,6 +121,8 @@ class DataSource(ABC):
         # end of an explicit --start/--end window.
         self.end_is_last_sample = False
         self.sampling_interval = sampling_interval
+        # Whether --interval set it, rather than discovery.
+        self.interval_given = sampling_interval is not None
         self.hosts = []
         self.gpu_types: set[str] = set()
         self.vbios_versions: set[str] = set()

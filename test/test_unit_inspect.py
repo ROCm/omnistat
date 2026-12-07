@@ -702,6 +702,16 @@ def test_query_request():
     assert ds._session.get_adapter(ds.url).max_retries.read == 0
 
 
+@pytest.mark.parametrize("given, step", [(None, 2), (1.0, 1.0)])
+def test_long_job_step(given, step):
+    """A long job's step keeps range queries under the points limit, unless --interval gave it."""
+    ds = TsdbDataSource("http://tsdb.invalid", sampling_interval=given)
+    ds.sampling_interval = 1.0
+    ds.start_time = datetime.fromtimestamp(1700000000, tz=timezone.utc)
+    ds.end_time = ds.start_time + timedelta(seconds=VM_MAX_POINTS)
+    assert ds.auto_step() == step
+
+
 # ---------------------------------------------------------------------------
 # backend/csv.py — end-to-end (uses tmp_path)
 # ---------------------------------------------------------------------------

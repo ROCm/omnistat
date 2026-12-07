@@ -40,7 +40,7 @@ from urllib3.util.retry import Retry
 
 from omnistat.inspect import compute
 from omnistat.inspect.backend.base import DataSource
-from omnistat.inspect.constants import SCAN_DAYS, SCAN_STEP
+from omnistat.inspect.constants import SCAN_DAYS, SCAN_STEP, VM_MAX_POINTS
 from omnistat.inspect.helpers import build_jobs_summary
 
 # Seconds each request may take.
@@ -168,6 +168,16 @@ class TsdbDataSource(DataSource):
     # ------------------------------------------------------------------
     # DataSource API
     # ------------------------------------------------------------------
+
+    def auto_step(self):
+        """As the base step, coarser where a range query over the job would pass the server's points limit.
+
+        A step given with --interval is used as is, e.g. for a server started with a higher limit.
+        """
+        step = super().auto_step()
+        if self.interval_given or self.start_time is None or self.end_time is None:
+            return step
+        return max(step, math.ceil(self.job_duration / (VM_MAX_POINTS - 1)))
 
     def job_query(
         self, metric, step, literal_filters=None, regex_filters=None, join=True, aggregate=None, start=None, end=None
