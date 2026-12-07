@@ -1211,6 +1211,17 @@ class TestJobStats:
         assert {r["counter"]: r["unit"] for r in hw["rows"]} == {"FETCH_SIZE": "KiB", "SQ_INSTS_VALU_ADD_F32": "count"}
         assert [e["unit"] for e in hw["variance"]["by_gpu"] if e["counter"] == "FETCH_SIZE"] == ["KiB"]
 
+    def test_gpu_energy_csv(self, job_ds, tmp_path):
+        """Exports hold no energy counters: GPU energy integrates the power, each value held to the next row."""
+        name = "rocm_average_socket_power_watts"
+        columns = [{"metric": name, "instance": "node1", "card": c} for c in "01"]
+        _write_csv(tmp_path / "power.csv", columns, [0, 100, 200], [[600, 300, 100], [0] * 3])
+        ds = CsvDataSource(str(tmp_path))
+        assert ds.discover_job("job1")
+        ds.start_time = _utc(0, 0, 50)  # 600 W held from 50 s, 100 W from 200 s to the end at 230 s
+        row = Stats(ds).build()["counters"][0]
+        assert row == dict(source="GPU", label="Energy", name=name, total=63_000, unit="J")
+
     def test_temperature_variance(self, job_ds):
         """A spatially divergent temperature yields a by_gpu variance entry."""
         variance = Stats(job_ds).build()["variance"]

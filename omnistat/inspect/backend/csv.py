@@ -60,9 +60,11 @@ PROC_IO_COLUMNS = {
     "omnistat_host_io_write_total_bytes": "write_bytes",
 }
 
-# series_rollups functions other than increase and increase_pure, on a series' rows in the window.
+# series_rollups functions other than increase, increase_pure and integrate, on a series' rows in the window.
 _ROLLUPS = {
     "delta_prometheus": lambda ts, values: values[-1] - values[0],
+    # Last minus first row, a drop read as a restart from zero.
+    "increase_prometheus": lambda ts, values: np.where(np.diff(values) >= 0, np.diff(values), values[1:]).sum(),
     "last_over_time": lambda ts, values: values[-1],
     "max_over_time": lambda ts, values: values.max(),
     "min_over_time": lambda ts, values: values.min(),
@@ -295,7 +297,8 @@ class CsvDataSource(DataSource):
 
         ``increase`` and ``increase_pure``, the same here, count from the
         series' last row before the window, or from zero without one, and sum
-        its restarts.
+        its restarts. ``integrate`` holds each value to the next row or the
+        window's end, and the row before the window from its start.
         """
         t0 = time.monotonic()
         begin = (since or self.start_time).timestamp()
@@ -306,11 +309,12 @@ class CsvDataSource(DataSource):
             keep = (ts >= begin) & (ts <= end)
             if not keep.any():
                 continue
+            before = values[ts < begin][-1:]
             if func in ("increase", "increase_pure"):
-                before = values[ts < begin][-1:]
                 values = np.concatenate((before if len(before) else [0.0], values[keep]))
-                steps = np.diff(values)
-                value = np.where(steps >= 0, steps, values[1:]).sum()
+                value = _ROLLUPS["increase_prometheus"](None, values)
+            elif func == "integrate":
+                value = before.sum() * (ts[keep][0] - begin) + np.sum(values[keep] * np.diff(ts[keep], append=end))
             else:
                 value = _ROLLUPS[func](ts[keep], values[keep])
             out.append((s["metric"], float(value)))

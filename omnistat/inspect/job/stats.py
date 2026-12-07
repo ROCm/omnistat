@@ -40,7 +40,7 @@ class Stats(Module):
 
     def build(self) -> dict:
         gauges, gauge_cvs = self._collect_gauges()
-        counters = self._collect_counters()
+        counters = self._gpu_energy() + self._collect_counters()
         hw_counters = self._hardware_counters()
         kernels = self._kernels()
         rccl = self._rccl()
@@ -94,6 +94,21 @@ class Stats(Module):
                 }
             )
         return out, gauge_cvs
+
+    def _gpu_energy(self) -> list[dict]:
+        """The GPU energy row: the energy counters' rise, a reset counted on from zero; else the power integral.
+
+        ``integrate`` holds each power value to the next sample and the last to
+        the window's end, so a node that stops early is credited to the end.
+        """
+        for name, func in (
+            ("rocm_energy_joules", "increase_prometheus"),
+            ("rocm_average_socket_power_watts", "integrate"),
+        ):
+            total = sum(v for _, v in self.ds.series_rollups(name, func))
+            if total:
+                return [dict(source="GPU", label="Energy", name=name, total=round(total, 6), unit="J")]
+        return []
 
     def _collect_counters(self) -> list[dict]:
         step = self.ds.auto_step()

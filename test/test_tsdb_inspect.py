@@ -295,3 +295,21 @@ def test_gauge_each_sample_once():
     gauge = next(g for g in Stats(ds).get()["gauges"] if g["name"] == name)
     assert (gauge["n"], gauge["mean"]) == (len(times), round(100 / len(times), 4))
     assert ds.agg_by_label(name, "instance", ds.auto_step()) == {host: pytest.approx(100 / len(times))}
+
+
+@pytest.mark.parametrize("name", ["rocm_energy_joules", "rocm_average_socket_power_watts"])
+def test_gpu_energy(name):
+    """GPU energy: the energy counter's rise, a reset counted on from zero; without it, the power integral."""
+    jobid, host = new_jobid(), f"node-{new_jobid()}"
+    times = [int(time.time()) - 7200 + 0.25 + 10 * i for i in range(61)]
+    gpu = {"instance": host, "card": "0"}
+    series = node_series(jobid, host, times, 10) + [("rocm_average_socket_power_watts", gpu, [(t, 600) for t in times])]
+    if name == "rocm_energy_joules":  # 600 W, from 10 s before the job; the counter resets after 300 s
+        joules = [(t, 6000 * (i + 1e4 if i <= 30 else i - 30)) for i, t in enumerate([times[0] - 10] + times, -1)]
+        series.append((name, gpu, joules))
+    import_series(series)
+
+    ds = TsdbDataSource(URL)
+    assert ds.discover_job(jobid)
+    row = Stats(ds).get()["counters"][0]
+    assert row == dict(source="GPU", label="Energy", name=name, total=600 * 600, unit="J")
