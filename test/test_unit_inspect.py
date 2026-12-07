@@ -372,9 +372,14 @@ class TestSteps:
 
     def test_compute_step_vm_cap(self):
         """When the point cap dominates, compute_step returns the cap value."""
-        duration = VM_MAX_POINTS * 2.0  # vm_limit = 2.0
+        duration = (VM_MAX_POINTS - 1) * 2.0  # vm_limit = 2.0
         assert compute_step(duration, 10.0) == 10.0
         assert compute_step(duration, None) == 2.0
+
+    def test_compute_step_stays_under_the_cap(self):
+        """A window one interval past the cap gets a step that keeps it within VM_MAX_POINTS points."""
+        step = compute_step(float(VM_MAX_POINTS), 1.0)
+        assert VM_MAX_POINTS // step + 1 <= VM_MAX_POINTS
 
     def test_compute_step_none_floor(self):
         """A None interval with a tiny cap falls back to the 1.0 floor."""

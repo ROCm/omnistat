@@ -32,6 +32,7 @@
 
 from __future__ import annotations
 
+import math
 from datetime import datetime, timezone
 
 from omnistat.inspect.constants import VM_MAX_POINTS
@@ -44,7 +45,8 @@ def compute_step(duration: float, sampling_interval: float | None, max_points: i
     ``max(vm_limit, 1.0)``. ``vm_limit`` keeps a range query under the
     VictoriaMetrics point cap.
     """
-    vm_limit = duration / max_points
+    # VictoriaMetrics returns (end - start) / step + 1 points and keeps the step to the millisecond.
+    vm_limit = math.ceil(duration * 1000 / (max_points - 1)) / 1000
     if sampling_interval is not None:
         return max(sampling_interval, vm_limit)
     return max(vm_limit, 1.0)
