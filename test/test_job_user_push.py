@@ -150,7 +150,7 @@ class TestJobUser:
         assert p.returncode == 0
 
         time.sleep(2)
-        cmd = ["curl", "localhost:9090/internal/resetRollupResultCache"]
+        cmd = ["curl", "-X", "POST", "localhost:9090/internal/resetRollupResultCache"]
         p = subprocess.run(cmd)
 
     def stop_victoria_proxy(self, ignore_errors=False):

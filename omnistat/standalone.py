@@ -123,11 +123,11 @@ def push_to_victoria_metrics(dataVM, endpoint_streams, victoria_url, timer=None)
     # Notify VictoriaMetrics to flush ingested data
     for vm_endpoint in ["/internal/resetRollupResultCache", "/internal/force_flush"]:
         try:
-            response = requests.get(victoria_url + vm_endpoint)
+            response = requests.post(victoria_url + vm_endpoint)
             logging.debug("--> Response from victoria endpoint %s = %s" % (vm_endpoint, response.status_code))
         except Exception as e:
             logging.error("")
-            logging.error("[FAILED]: Unable to GET Victoria endpoint -> %s" % vm_endpoint)
+            logging.error("[FAILED]: Unable to POST to Victoria endpoint -> %s" % vm_endpoint)
             logging.error(e)
             return
 
