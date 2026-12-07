@@ -241,6 +241,27 @@ def test_annotations_and_fom():
     assert info["figure_of_merit"] == [entry]
 
 
+def test_db_info():
+    """db info gives a job's first and last sample, lists the metrics of a job ending before 00:00 UTC, no idle node."""
+    jobid = new_jobid()
+    t0 = (int(time.time()) // 86400 - 3) * 86400 - 240  # the job ends at 23:59:53.5
+    a, b = ([t0 + offset + 10 * i for i in range(24)] for offset in (0.25, 3.5))
+    metric = f"omnistat_inspect_test_{jobid[-12:]}"
+    series = node_series(jobid, f"a-{jobid}", a) + node_series(jobid, f"b-{jobid}", b)
+    series += [
+        (metric, {"instance": f"a-{jobid}"}, [(t, 1) for t in a]),
+        ("rmsjob_info", {"instance": f"idle-{jobid}"}, [(t, 1) for t in a]),
+    ]
+    import_series(series)
+
+    summary = TsdbDataSource(URL).db_summary()
+    (job,) = [j for j in summary["jobs"] if j["jobid"] == jobid]
+    iso = [datetime.fromtimestamp(t, tz=timezone.utc).isoformat() for t in (a[0], b[-1])]
+    assert [job["start_time"], job["end_time"], job["duration_seconds"], job["num_nodes"]] == [*iso, 233.25, 2]
+    assert metric in summary["metrics"]
+    assert f"idle-{jobid}" not in summary["hosts"]
+
+
 @pytest.mark.parametrize("interval, label", [(1, 1), (10, None)])
 def test_data_collection(interval, label):
     """Staggers and gaps come from the raw sample times; a job step change is no gap and no second node."""

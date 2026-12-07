@@ -428,11 +428,8 @@ class CsvDataSource(DataSource):
         relevant = sorted(n for n in names if n.startswith(("rocm_", "omnistat_", "rmsjob_")))
         hosts = sorted({s["metric"]["instance"] for s in self._series if s["metric"].get("instance")})
 
-        rmsjob = [
-            {"metric": s["metric"], "values": self._to_tsdb_values(s["timestamps"], s["values"])}
-            for s in self._iter_metric("rmsjob_info")
-        ]
-        jobs = build_jobs_summary(rmsjob)
+        samples = [(s["metric"], float(t)) for s in self._iter_metric("rmsjob_info") for t in s["timestamps"][[0, -1]]]
+        jobs = build_jobs_summary(samples)
 
         return {
             "num_jobs": len(jobs),

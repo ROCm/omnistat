@@ -503,14 +503,17 @@ class TsdbDataSource(DataSource):
         return {"type": "tsdb", "url": self.url}
 
     def db_summary(self):
-        """List the database's jobs and Omnistat metrics (no job context needed)."""
-        now = datetime.now(timezone.utc)
-        wide_start = now - timedelta(days=730)
-        wide_end = now + timedelta(days=1)
+        """List the database's jobs and Omnistat metrics (no job context needed).
 
-        results = self._query_range("rmsjob_info", wide_start, wide_end, "1h")
-        jobs = build_jobs_summary(results)
-        hosts = sorted({r.get("metric", {}).get("instance") for r in results if r.get("metric", {}).get("instance")})
+        One rollup gives the first and last sample of each job's ``rmsjob_info``
+        series over the job lookup horizon. Nodes without a job publish it
+        without a jobid and are left out.
+        """
+        now = datetime.now(timezone.utc) + timedelta(minutes=1)
+        promql = f'aggr_over_time(("tfirst_over_time", "tlast_over_time"), rmsjob_info{{jobid!=""}}[{SCAN_DAYS}d])'
+        samples = [(r["metric"], float(r["values"][-1][1])) for r in self._query_range(promql, now, now, 1)]
+        jobs = build_jobs_summary(samples)
+        hosts = sorted({m["instance"] for m, _ in samples if m.get("instance")})
 
         # Scope the metric listing to the span covered by the jobs found above,
         # so it reflects what those jobs actually collected rather than the

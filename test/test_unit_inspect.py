@@ -46,7 +46,7 @@ from omnistat.inspect.backend.tsdb import TsdbDataSource, _escape_label_value, _
 from omnistat.inspect.cache import JsonStore
 from omnistat.inspect.cli import _parse_ts
 from omnistat.inspect.constants import VM_MAX_POINTS
-from omnistat.inspect.helpers import auto_step, build_jobs_summary, compute_step
+from omnistat.inspect.helpers import auto_step, compute_step
 from omnistat.inspect.job.context import JobContext
 from omnistat.inspect.job.core import (
     Job,
@@ -388,24 +388,6 @@ class TestSteps:
     def test_auto_step_tsdb(self):
         """TSDB backend delegates to compute_step."""
         assert auto_step(3600, 10.0, backend="tsdb") == compute_step(3600, 10.0)
-
-    def test_build_jobs_summary(self):
-        """build_jobs_summary rolls up per-job info, counts multi-host nodes."""
-        results = [
-            _series([[0, "1"], [3600, "1"]], jobid="100", instance="n1", user="alice", partition="p"),
-            _series([[0, "1"], [3600, "1"]], jobid="100", instance="n2", user="alice", partition="p"),
-            _series([[0, "1"], [1800, "1"]], jobid="200", instance="n3", user="bob", partition="q"),
-            _series([], jobid="300", instance="n4"),
-        ]
-        jobs = build_jobs_summary(results)
-        assert [j["jobid"] for j in jobs] == ["100", "200"]
-        j100 = jobs[0]
-        assert j100["num_nodes"] == 2
-        assert j100["approximate_duration_hours"] == 1.0
-        assert j100["user"] == "alice"
-        assert j100["partition"] == "p"
-        assert j100["start_time"] == datetime.fromtimestamp(0, tz=timezone.utc).isoformat()
-        assert j100["end_time"] == datetime.fromtimestamp(3600, tz=timezone.utc).isoformat()
 
 
 # ---------------------------------------------------------------------------
@@ -815,12 +797,15 @@ class TestCsvBackend:
         assert out[("node1",)] == (400.0, 40.0, True)
         assert out[("node2",)] == (400.0, 40.0, True)
 
-    def test_db_info_and_summary(self, csv_source):
-        """get_db_info and db_summary carry the expected key sets."""
-        assert csv_source.get_db_info() == {"type": "csv", "dir": csv_source.csv_dir}
-        summary = csv_source.db_summary()
+    def test_db_info_and_summary(self, job_ds):
+        """get_db_info and db_summary carry the expected key sets, and the job's first and last record."""
+        assert job_ds.get_db_info() == {"type": "csv", "dir": job_ds.csv_dir}
+        summary = job_ds.db_summary()
         assert set(summary) == {"num_jobs", "jobs", "num_hosts", "hosts", "num_metrics", "metrics"}
         assert summary["num_hosts"] == 2
+        (job,) = summary["jobs"]
+        assert (job["end_time"], job["duration_seconds"], job["num_nodes"]) == ("2024-01-01T00:03:50+00:00", 230.0, 2)
+        assert (job["user"], job["partition"]) == ("alice", "gpu")
 
 
 # ===========================================================================
