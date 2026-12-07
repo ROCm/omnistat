@@ -63,10 +63,11 @@ Consult the GPU architecture profile (this skill's `gpus/` directory) for platfo
 
 ## RCCL Communication
 
-`stats.rccl` carries the RCCL calls the job made. It is `null` when nothing was
-recorded: tracing was off, or the job made no traced call (`ncclAllToAll` is not
-traced, see constraint 3), so `null` is never evidence that the job did not
-communicate. It holds job-wide totals,
+`stats.rccl` carries the RCCL calls the job made. It is `null` when the window
+shows no RCCL call: tracing was off, the job made no traced call (`ncclAllToAll`
+is not traced, see constraint 3), or a `--start`/`--end` window read trace data
+from collectors up to 1.16 (*Job-context flexibility* in [inspect.md](inspect.md)).
+So `null` is never evidence that the job did not communicate. It holds totals,
 breakdowns by collective, message-size bucket and datatype, communicator creation
 and init wait, and a `variance` block.
 

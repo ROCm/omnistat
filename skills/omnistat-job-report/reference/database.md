@@ -43,7 +43,7 @@ echo $! > victoria.pid
 ```
 
 - Always pass `-retentionPeriod=100y`. With the one-month default, older data disappears from queries and VictoriaMetrics deletes it permanently.
-- Always pass `-search.maxPointsPerTimeseries=90000`. `omnistat-inspect` queries at the sampling interval, and the default cap of 30000 points per series is too low for long jobs. 90000 covers 25 h at 1 s sampling; for longer jobs, raise it (each query then uses more memory).
+- Always pass `-search.maxPointsPerTimeseries=90000`. `omnistat-inspect` reads at the sampling interval up to 90,000 points per series (25 h at 1 s sampling) and at a coarser step beyond; the default cap of 30,000 rejects its queries on jobs over 30,000 samples per node. For full resolution on a longer job, if you started this VictoriaMetrics, restart it with a value above the job's duration ÷ sampling interval (each query then uses more memory) and rerun `omnistat-inspect` with `--interval <sampling interval>`.
 - If it exits, read `victoria.log`. A lock error means another instance already serves `$DB` (step 1). A permission error means it needs write access to `$DB`: copy a read-only archive to a writable location and serve the copy.
 
 ## 4. Verify

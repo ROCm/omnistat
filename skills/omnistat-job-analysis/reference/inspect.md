@@ -9,7 +9,7 @@ Mechanics of the `omnistat-inspect` CLI used throughout the analysis workflow: h
 Every `omnistat-inspect job JOBID` invocation resolves the job's time window in one of two ways:
 
 - **Discovery (default):** omits `--start`/`--end`; the tool scans the database (on a TSDB, the last 365 days) to discover the job's time range and topology; for an older job, use a direct window. Add `--cache-dir DIR` to persist the discovery snapshot and per-section results so repeat calls are cheap (no re-scan, no re-query).
-- **Direct window:** pass both `--start ISO8601` and `--end ISO8601` (optionally `--interval SECONDS`) to skip discovery entirely and analyze an exact window — useful for zooming into a single phase or iteration you found earlier.
+- **Direct window:** pass both `--start ISO8601` and `--end ISO8601` (optionally `--interval SECONDS`) to skip discovery entirely and analyze an exact window — useful for zooming into a single phase or iteration you found earlier. Take whole-job kernel and RCCL totals from discovery: with data from collectors up to Omnistat 1.16 (`omnistat_version` of a discovery run), a direct window's totals can come out low, `null` or at 0 calls, even over the whole job, so treat a phase's as lower bounds.
 
 ```bash
 # Discovery + cache (cheap repeat calls)
@@ -38,7 +38,8 @@ omnistat-inspect --tsdb-url $TSDB_URL --cache-dir $SCRATCH/cache job JOBID \
 
 Because the rehydrated snapshot restores the discovered **sampling interval**,
 the default query step is the sampling interval (`max(sampling_interval, 1s)`) —
-full resolution unless sampling is sub-second, where `query --step` is needed. Notes:
+full resolution unless sampling is sub-second, where `query --step` is needed, or
+the job is longer than 90,000 intervals (Step Selection). Notes:
 
 - **Do not** reach for `--start`/`--end` just to "scope to the discovered
   window" — passing them *skips* discovery, so the sampling interval is not
@@ -77,11 +78,11 @@ CSV mode parses the export on the first call and caches the parsed series for la
 
 An export holds a subset of the database, so some sections come back empty or `null` because their data was not exported. Report those as not available, never as clean:
 - **One job per export.** CSV mode analyzes the whole export as the requested job, without filtering by job ID, so export each job to its own directory. `db info` lists jobs only when the export includes `rmsjob_info`, which it usually does not.
-- **Included:** GPU utilization, memory used, temperature, clocks and power; host, network, vendor power and figure-of-merit data; and xGMI, hardware-counter and kernel-trace data when collected.
+- **Included:** GPU utilization, memory used, temperature, clocks and power; host, network, vendor power and figure-of-merit data; and xGMI, hardware-counter and kernel-trace data when collected. A `--start`/`--end` window narrower than the export has no Proc IO rows (not available, not zero).
 - **Not included:** GPU type (`rocm_version_info`, so `overview.gpu_type` is empty and no architecture profile can be selected), HBM temperature, RAS and RCCL data (so the RAS health checks and `stats.rccl` are empty), job metadata (user, partition, GPU count, annotations), and `omnistat_info`. Without `omnistat_info` the Omnistat version is unknown, the push-health checks do not run, and the sampling interval is inferred from sample spacing. RAS counters are in the database only if the run collected them (every shipped config sets `enable_ras_ecc = False`), so to record them next time name `enable_ras_ecc = True` as well as keeping the database.
 - **Resolution:** samples are at the `omnistat-query --interval` used for the export (default 30 s), often coarser than collection, so peaks between samples are not captured. Prefer TSDB mode when the database is available.
 
-On a TSDB, the `db info` subcommand verifies database connectivity and reports all available jobs with their time ranges, node counts, users, and partitions, plus the full list of available metrics. Use this output to select a job ID and confirm you are looking at the right database.
+On a TSDB, the `db info` subcommand verifies database connectivity and lists the jobs of the last 365 days in `jobs[]`, each with `jobid`, `start_time` and `end_time` (its first and last sample), `duration_seconds`, `num_nodes`, `user` and `partition`, then the hosts that ran them and the metrics over their span. Use this output to select a job ID and confirm you are looking at the right database.
 
 ## Step Selection
 
@@ -89,13 +90,17 @@ On a TSDB, most query steps derive from the sampling interval — the discovered
 
 | Used by | Step |
 |---|---|
-| `stats`, `timeseries`, `query`, `health` data collection | sampling interval, at least 1 s |
+| `stats`, `timeseries`, `query` | sampling interval, at least 1 s; on long jobs, coarser (below) |
 | `query --step SECONDS` | as given |
-| `iterations` | TSDB: sampling interval, or `runtime / 90000` if coarser; CSV: sampling interval |
+| `iterations` | TSDB: sampling interval, or coarser to stay under the points limit; CSV: sampling interval |
+| `health` data collection | none: raw sample times; on long jobs, the `stats` step |
 | `health` thermal and push indicators | sampling interval, at least 5 s (15 s for jobs over 1 h, 60 s over 6 h) |
-| `stats.kernels`, RAS checks, annotations, FOM | 60 s; 300 s for jobs over 10 min; 3600 s over 1 h |
+| `stats.kernels`, `stats.rccl`, RAS checks, overview (hosts, annotations, FOM) | none: every sample in the window |
 
-Queries that step at the sampling interval — `stats`, `timeseries`, `query` and `health` data collection — are bounded by VictoriaMetrics' points-per-series limit (`-search.maxPointsPerTimeseries`, set to 90,000 when VictoriaMetrics is started as in [database.md](database.md)), which covers 90,000 steps (25 h at 1 s sampling). For a longer job, pass a coarser `--interval` before running them. Over the limit, `stats`, `timeseries` and `query` return an error and `health` shows no reporting nodes; when `health` shows no reporting nodes on such a job, rerun it with a coarser `--interval` before reporting missing nodes.
+Range queries are bounded by VictoriaMetrics' points-per-series limit (`-search.maxPointsPerTimeseries`, 90,000 when VictoriaMetrics is started as in [database.md](database.md)):
+- **Long jobs:** on a job longer than 90,000 sampling intervals (25 h at 1 s, 250 h at 10 s), `stats`, `timeseries`, `query` and data collection step at `duration_seconds` ÷ 89,999, rounded up to whole seconds, unless `--interval` is given. State that step in the report.
+- **Full resolution:** see [database.md](database.md).
+- **Rejected queries:** a rejected query exits with code 2 and an `error` reading `too many points ... the maximum number of points is N`. Before reporting anything missing, rerun with an `--interval` of `duration_seconds` (`job JOBID info`) ÷ (N − 1), rounded up to whole seconds, and state that step: `sampling_interval` then shows it, so take the collection interval from `job JOBID info` without `--interval`.
 
 ## Annotation queries
 
@@ -186,7 +191,7 @@ Every subcommand except `query` applies this join itself. In `query`, `$job` onl
 
 ### Step Selection
 
-See Step Selection above for the step each subcommand uses. Reuse the cached discovery snapshot via `--cache-dir` so the discovered sampling interval is restored. For `query`, pass `--step 60` for a coarser overview on long jobs; omit it to use the sampling interval (at least 1 s).
+See Step Selection above for the step each subcommand uses. Reuse the cached discovery snapshot via `--cache-dir` so the discovered sampling interval is restored. For `query`, pass `--step 60` for a coarser overview on long jobs; omit it for the default step (Step Selection above).
 
 ### Instant vs Range Queries
 

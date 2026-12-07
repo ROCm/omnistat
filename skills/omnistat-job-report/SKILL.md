@@ -58,7 +58,7 @@ omnistat-inspect --tsdb-url $TSDB_URL --cache-dir $SCRATCH/cache job JOBID repor
 omnistat-inspect --csv-dir /path/to/csv/exports --cache-dir $SCRATCH/cache job JOBID report > $SCRATCH/report.json
 ```
 
-In CSV mode the export carries no GPU type, job metadata, RAS, RCCL or push-health data and no HBM temperature, so those parts of the report come back empty or `null`; say so rather than presenting them as clean. `overview.sampling_interval` is then the spacing of the exported samples, the `omnistat-query --interval` of the export (default 30 s), which can be coarser than collection: say so in the Info section, naming the collection interval when the user or the run's files give it, and that maxima can miss peaks between samples and that durations and short events are only as precise as that spacing. The export never carries RAS, even when the run collected it.
+In CSV mode the export carries no GPU type, job metadata, RAS, RCCL or push-health data and no HBM temperature, so those parts of the report come back empty or `null`; say so rather than presenting them as clean. `overview.sampling_interval` is then the spacing of the exported samples, the `omnistat-query --interval` of the export (default 30 s), which can be coarser than collection: say so in the Info section, naming the collection interval when the user or the run's files give it, and that maxima can miss peaks between samples and that durations and short events are only as precise as that spacing. The export never carries RAS, even when the run collected it. A `--start`/`--end` window narrower than the export has no Proc IO rows: report Proc IO there as not available, not as zero.
 
 Useful flags:
 
@@ -66,12 +66,12 @@ Useful flags:
 |------|----------|---------|
 | `--cache-dir DIR` | global (before `job`) | Persist the discovery snapshot and per-module results so repeat calls skip the day-scan and re-computation. In CSV mode it also holds the parsed-CSV cache; without it, that cache is written into the CSV directory as `.omnistat-cache.pkl` (only a warning if the directory is read-only). Cached results are not refreshed when the CSV files change, so use a new cache directory after re-exporting into the same CSV directory. |
 | `--start ISO --end ISO` | `job` group (after JOBID) | Provide the job window directly to **skip job discovery** entirely (much fewer queries). Use with `--interval` when the sampling interval is known. |
-| `--interval SECONDS` | `job` group | Override discovered sampling interval. |
+| `--interval SECONDS` | `job` group | Override discovered sampling interval; on a TSDB it also sets the query step (at least 1 s). Without it, a job longer than 90,000 sampling intervals (25 h at 1 s) is read at a step of `duration_seconds` ÷ 89,999, rounded up to whole seconds. Full resolution: [reference/database.md](reference/database.md). An `error` with `too many points ... the maximum number of points is N` (exit code 2): rerun with an `--interval` of the job's `duration_seconds` (`job JOBID info`) ÷ (N − 1), rounded up to whole seconds. |
 | `--refresh` | `job` group | Force fresh discovery, ignoring any cached snapshot. |
 | `--cv-threshold 0.05` | `report` subcommand | CV value above which a variance drill-down is reported (default 0.05). When the user asks for a per-node or per-GPU figure that the report gives only as a job total (e.g. energy per node), make a separate call (not for the report card) with `--cv-threshold 0`: every metric that differs at all between keys gets an entry, with each key's value in `all` (add `--verbose` above 16 keys). Per-GPU gauge and counter entries (`stats.variance.by_gpu`) cover only GPU utilization, power, temperatures and xGMI; hardware counters, kernels and RCCL have their own `variance.by_gpu` lists; energy is per node: say in the answer that these are node-level vendor-counter figures (`source` `Vendor`), not GPU-reported energy. |
 | `--verbose` | `report` subcommand | Include full per-node / per-GPU arrays under `stats.variance.by_node[*].all` and `stats.variance.by_gpu[*].all`, and expand `stats.kernels.top` from the top 10 to **all** `num_kernels` kernels. |
 
-That single invocation produces everything the report card needs; when the user asks which nodes or GPUs stood out, also make the `--verbose --cv-threshold 0.02` call described under Notable nodes / GPUs. If `report.json` holds `"error": "Job <ID> not found in the data source"` (TSDB only), list the database's jobs with `omnistat-inspect --tsdb-url $TSDB_URL db info`, tell the user which it holds, name any close match to the requested ID, and ask before reporting on a different job.
+That single invocation produces everything the report card needs; when the user asks which nodes or GPUs stood out, also make the `--verbose --cv-threshold 0.02` call described under Notable nodes / GPUs. If `report.json` holds `"error": "Job <ID> not found in the data source"` (TSDB only), list the database's jobs with `omnistat-inspect --tsdb-url $TSDB_URL db info` (jobs of the last 365 days), tell the user which it holds, name any close match to the requested ID, and ask before reporting on a different job.
 
 ### Job-context flexibility
 
@@ -86,7 +86,7 @@ That single invocation produces everything the report card needs; when the user 
       report > $SCRATCH/report.json
   ```
 
-  The `query_stats.total_queries` field will be noticeably lower than a discovery run. (On the TSDB backend the overview still fills hosts/versions live; on CSV the direct path leaves the overview's hosts, GPU type and versions empty.)
+  The `query_stats.total_queries` field will be noticeably lower than a discovery run. (On the TSDB backend the overview still fills hosts, GPU type and driver versions, not `omnistat_version`; on CSV the direct path leaves the overview's hosts, GPU type and versions empty.) Report kernel and RCCL totals from a discovery run: with data from collectors up to Omnistat 1.16 (`overview.omnistat_version` of a discovery run), a direct window's totals can come out low, `null` or at 0 calls, even over the whole job.
 
 ## JSON Schema Reference
 
@@ -109,21 +109,21 @@ Note the nesting: `variance` lives under `stats`, and both the data-collection t
 - `num_nodes`, `num_gpus`, `hosts[]`
 - `gpu_type`, `driver_version`, `vbios_version` — each is always a sorted list of distinct strings (single-element in the common case), or `null` if the field was not present in the data.
 - `omnistat_version`, `sampling_interval` (seconds)
-- `annotations[]` — strings; empty list if none
+- `annotations[]` — strings, in the order they began; empty list if none
 - `figure_of_merit` — list of `{name, instance, min, max, last, num_points}` or `null`
 
 ### `stats.gauges[]`
 Rows in display order. Each entry: `{source, label, name, mean, min, max, unit, n, cv, percentiles}`, with `percentiles` as `{p5, p25, p50, p75, p95}`. For plain gauges these summarize every pooled sample: `n` is the sample count and `min`/`max` are absolute sample extremes (compare with `stats.variance.by_*[].min`/`max`, which are extremes of *per-key reduced values* — see the `reduction` field there). For the counter-derived rate rows (Network RX/TX rate, xGMI read/write rate) the population is one value per node: its counter delta, summed over its interfaces or cards, divided by the whole time the node reported. Nodes whose counter did not move are left out, and `n` counts the rest. So `mean` is the average over those nodes and `max` is the busiest node's whole-job average, not a peak sample; traffic that flowed for part of the job reads proportionally lower. Only metrics that were present in the data are emitted — absent metrics are simply omitted from the list.
 
-**Units in the JSON are each metric's native unit** (`W`, `MHz`, `°C`, `%`, `bytes`, `KiB`, `B/s`, `KiB/s`, `J`); labels are unit-free. The renderer is responsible for picking a sensible display unit per row (see "Unit selection" below).
+**Units in the JSON are each metric's native unit** (`W`, `MHz`, `°C`, `%`, `cores`, `bytes`, `KiB`, `B/s`, `KiB/s`, `J`); labels are unit-free. The renderer is responsible for picking a sensible display unit per row (see "Unit selection" below).
 
 ### `stats.counters[]`
-Each entry: `{source, label, name, total, unit}`. Same base-unit convention as gauges. Same emit-only-if-present rule.
+Each entry: `{source, label, name, total, unit}`. Same base-unit convention as gauges. Same emit-only-if-present rule. With GPU energy or power collected, the first row is GPU `Energy` (J): the rise of `rocm_energy_joules`, else the integral of `rocm_average_socket_power_watts` (`name` says which).
 
 ### `stats.hardware_counters`
 `null` or `{rows: [...], flops: [...] | null, variance: {...}}`.
 
-Each `rows[]` entry: `{counter, total, active_rate, effective_rate, observed_span_seconds, monotonic, num_series}`. Counters are summed per GCD (`(instance, card)`) over the full job range using reset-aware `increase()` semantics, so `total` tolerates isolated spurious zero readings. `active_rate` = `total ÷ observed_span_seconds` (mean per-GCD span actually accumulating); `effective_rate` = `total ÷ job duration` (charges startup/activation idle). `monotonic` is `false` when a sustained downward step (counter reset or multiplexing) remained after despiking. Totals and FLOPS assume a **cumulative** counter. Time-multiplexed counters (more counters than hardware slots) produce bounded, rate-like series, so their totals do not apply. When a row has `monotonic: false`, or a `total`/FLOPS is implausible (e.g. FLOPS above the per-card peak under [GPU Architecture Handling](#gpu-architecture-handling)), render the figure with a note that a counter reset or multiplexing may affect it.
+Each `rows[]` entry: `{counter, total, unit, active_rate, effective_rate, observed_span_seconds, monotonic, num_series}`; `unit` is `count`, or `KiB` for `FETCH_SIZE` and `WRITE_SIZE` (HBM read and written), and the rates are in `unit` per second. Counters are summed per GCD (`(instance, card)`) over the full job range using reset-aware `increase()` semantics, so `total` tolerates isolated spurious zero readings. `active_rate` = `total ÷ observed_span_seconds` (mean per-GCD span actually accumulating); `effective_rate` = `total ÷ job duration` (charges startup/activation idle). `monotonic` is `false` when a sustained downward step (counter reset or multiplexing) remained after despiking. Totals and FLOPS assume a **cumulative** counter. Time-multiplexed counters (more counters than hardware slots) produce bounded, rate-like series, so their totals do not apply. When a row has `monotonic: false`, or a `total`/FLOPS is implausible (e.g. FLOPS above the per-card peak under [GPU Architecture Handling](#gpu-architecture-handling)), render the figure with a note that a counter reset or multiplexing may affect it.
 
 Each `flops[]` entry: `{precision, kind, total_flops, active_rate_flops_per_s, effective_rate_flops_per_s}` (or the whole `flops` is `null`). `active_rate_flops_per_s` divides by the mean per-GCD active span, `effective_rate_flops_per_s` by full wall time.
 
@@ -139,10 +139,10 @@ Each `flops[]` entry: `{precision, kind, total_flops, active_rate_flops_per_s, e
 }
 ```
 
-Each list entry has the same outer shape as a `stats.variance.by_*` entry (`source`/`label`/`name`/`unit`/`reduction`/`n`/`cv`/`min`/`max`/`all`|`percentiles`) **plus a `counter` field** holding the counter name; `source` is `"GPU"`, `label`/`name` are the counter name, `unit` is `"count"`, and `reduction` is `"total"`. The compared quantity is each GCD's **cumulative counter total** — a direct FLOPS-imbalance proxy, since FLOPS scale with the hardware-counter total, so a single straggler GCD surfaces here. All three lists are `[]` when nothing crossed `cv_threshold`.
+Each list entry has the same outer shape as a `stats.variance.by_*` entry (`source`/`label`/`name`/`unit`/`reduction`/`n`/`cv`/`min`/`max`/`all`|`percentiles`) **plus a `counter` field** holding the counter name; `source` is `"GPU"`, `label`/`name` are the counter name, `unit` is the counter's row unit, and `reduction` is `"total"`. The compared quantity is each GCD's **cumulative counter total** — a direct FLOPS-imbalance proxy, since FLOPS scale with the hardware-counter total, so a single straggler GCD surfaces here. All three lists are `[]` when nothing crossed `cv_threshold`.
 
 ### `stats.kernels`
-`null` when kernel tracing was off / no kernel data exists (the report omits the Top kernels table and the folded kernel-dispatch-duration variance rows). Otherwise:
+`null` when the window holds no kernel-trace data: tracing was off or no kernel ran (for a direct window, see *Job-context flexibility*). The report then omits the Top kernels table and the folded kernel-dispatch-duration variance rows. Otherwise:
 
 ```jsonc
 {
@@ -169,7 +169,7 @@ Each list entry has the same outer shape as a `stats.variance.by_*` entry (`sour
 The three **spatial** variance lists (`by_node`/`by_gpu_id`/`by_gpu`) carry exactly the same outer shape as `stats.variance.by_*` entries (`source`/`label`/`name`/`unit`/`reduction`/`n`/`cv`/`min`/`max`/`all`|`percentiles`) **plus a `kernel` field** holding the full kernel name; `source` is `"GPU"`, `label` is `"Mean dispatch duration"`, `unit` is `"ns"`, and `reduction` is `"ratio"` (Δduration ÷ Δdispatches). The compared quantity is each kernel's **mean dispatch duration** (ns/dispatch); it is a counter ratio rather than a temporal mean, but the outer entry shape matches a gauge entry, so these fold directly into the matching gauge variance subsection. All three variance lists are `[]` when nothing crossed `cv_threshold`. Only the **top kernels** participate in variance (under `--verbose`, "top kernels" is the full kernel set, so variance is computed for every kernel).
 
 ### `stats.rccl`
-Needs an `omnistat-inspect` newer than Omnistat 1.16, the release that added RCCL tracing. With an older `omnistat-inspect`, `stats` has no `rccl` key: omit the RCCL section and never say RCCL tracing was off; if `db info` lists `omnistat_rccl_*`, say the trace exists but this `omnistat-inspect` (`pip show omnistat`) does not summarize it. `null` when RCCL tracing was off / no RCCL data exists (the report omits the RCCL section entirely). Otherwise:
+Needs an `omnistat-inspect` newer than Omnistat 1.16, the release that added RCCL tracing. With an older `omnistat-inspect`, `stats` has no `rccl` key: omit the RCCL section and never say RCCL tracing was off; if `db info` lists `omnistat_rccl_*`, say the trace exists but this `omnistat-inspect` (`pip show omnistat`) does not summarize it. `null` when the window holds no RCCL-trace data (for a direct window, see *Job-context flexibility*); the report then omits the RCCL section entirely. Otherwise:
 
 ```jsonc
 {
@@ -247,7 +247,7 @@ Nested under the top-level `health` key.
 - `reporting_nodes`, `expected_nodes`
 - `activation_stagger_seconds`, `deactivation_stagger_seconds`
 - `reporting_duration_per_node_seconds`: `{mean, min, max}` (or `null` if no data)
-- `nodes_with_gaps`, `total_gaps`
+- `nodes_with_gaps`, `total_gaps`: a gap is a spacing over three times the sampling interval (at least 1 s) or the nodes' median spacing, whichever is longer.
 
 ### `health.health`
 Nested under the top-level `health` key (i.e. `health.health.indicators`). This block carries **raw numeric indicators only** — there is **no** `status` field and **no** per-finding `severity`. The renderer derives both (see "Deriving health severity" below).
@@ -280,7 +280,7 @@ Read `$SCRATCH/report.json` once and produce a single markdown report at `$SCRAT
 
 ### Info
 
-Render the overview table. For the GPU architecture row, derive a display name from each element of `gpu_type` using the rules in "GPU Architecture Handling" below — show the deduplicated, sorted list of architecture names (e.g. `MI250X`), not the raw type strings. Include `driver_version`. Omit `vbios_version` when the list has exactly one element; include it only when multiple distinct versions are present. If `annotations` is non-empty, summarise them. If `figure_of_merit` is non-null, render a small FOM table.
+Render the overview table. For the GPU architecture row, derive a display name from each element of `gpu_type` using the rules in "GPU Architecture Handling" below — show the deduplicated, sorted list of architecture names (e.g. `MI250X`), not the raw type strings. Include `driver_version`. Omit `vbios_version` when the list has exactly one element; include it only when multiple distinct versions are present. If `annotations` is non-empty, summarise them. If `figure_of_merit` is non-null, render a small FOM table. When the data was read at a step coarser than collection (a TSDB job over 90,000 sampling intervals, or a coarser `--interval`; see Useful flags), name that step and the collection interval: after `--interval`, `sampling_interval` shows the step, and `job JOBID info` without `--interval` gives the collection interval.
 
 ### Metrics Stats
 
@@ -304,7 +304,7 @@ The triggers are evaluated against the entry's `percentiles` and `mean / min / m
 
 Numbers in bullets come from `mean`, `min`, `max`, or are described informally as "typical" / "most of the time" — the reader never sees percentile syntax. Aim for ≤4 bullets total; collapse same-shape metrics into one bullet rather than enumerating each.
 
-**Hardware counters table** (if `stats.hardware_counters` is non-null) — columns `Counter | Total` from `rows[]`. Rows carry no unit: most counters count events, but `FETCH_SIZE` and `WRITE_SIZE` are kilobytes of HBM read and written, so convert their `total` per the `KiB` row of Unit Selection (a rate per the `KiB/s` row), never labelling the raw figure as bytes. If `flops[]` is non-null, follow with a FLOPS line per precision showing **both** rates from each entry: `active_rate_flops_per_s` ("active", compute speed while accumulating) and `effective_rate_flops_per_s` ("effective", over full wall time including startup idle) alongside `total_flops`. When any contributing row has `monotonic == false`, append a note that a downward step (counter reset or multiplexing) was detected: for a reset the figures are increase-summed across the break, and for a multiplexed counter they are not a total (see the `stats.hardware_counters` schema note).
+**Hardware counters table** (if `stats.hardware_counters` is non-null) — columns `Counter | Total` from `rows[]`. Convert a `KiB` row's `total` per the `KiB` row of Unit Selection (a rate per the `KiB/s` row), never labelling the raw figure as bytes. If `flops[]` is non-null, follow with a FLOPS line per precision showing **both** rates from each entry: `active_rate_flops_per_s` ("active", compute speed while accumulating) and `effective_rate_flops_per_s` ("effective", over full wall time including startup idle) alongside `total_flops`. When any contributing row has `monotonic == false`, append a note that a downward step (counter reset or multiplexing) was detected: for a reset the figures are increase-summed across the break, and for a multiplexed counter they are not a total (see the `stats.hardware_counters` schema note).
 
 xGMI read/write appears as additional rows in the combined gauge table (rates) and counter totals table (totals) when present — no separate section.
 
@@ -340,7 +340,7 @@ A small section emerges naturally in `by_gpu_id` (n ≤ 8 on MI250X), and also i
 
 **Folded kernel-variance table (shared rule for every subsection).** When the kernel-variance list for a subsection's axis is non-empty (`stats.kernels.variance.by_node` for Node-level, `by_gpu_id` for GPU-ID, `by_gpu` for GPU-level), append a kernel table **after** that subsection's gauge content, under a `**Kernel mean dispatch duration**` bold lead-in (no extra heading). The compared quantity is each kernel's mean dispatch duration (ns/dispatch, `reduction: ratio`). Render it **transposed** — one row per kernel, columns `Min | Typical | Max` (`min.value`; `p50` for large-n or the median of `all` for small-n; `max.value`). Convert ns → µs/ms per Unit Selection, shorten kernel names as in the Top kernels table, and add no `cv`/`n`/spread columns. Factual tone only — never call a kernel slow or a straggler.
 
-**Folded hardware-counter-totals table (shared rule for every subsection).** When the hardware-counter-variance list for a subsection's axis is non-empty (`stats.hardware_counters.variance.by_node` for Node-level, `by_gpu_id` for GPU-ID, `by_gpu` for GPU-level), append a counter table **after** that subsection's gauge (and kernel) content, under a `**Hardware counter totals**` bold lead-in (no extra heading). The compared quantity is each GCD's cumulative counter total (`reduction: total`), a FLOPS-imbalance proxy. Render it **transposed** — one row per counter (`entry.counter`), columns `Min | Typical | Max` (`min.value`; `p50` for large-n or the median of `all` for small-n; `max.value`). Counter totals are dimensionless counts, except `FETCH_SIZE`/`WRITE_SIZE`, which are KiB (see the Hardware counters table); pick a readable magnitude (e.g. `M`/`G` suffix) and add no `cv`/`n`/spread columns. Factual tone only — never call a GCD a straggler.
+**Folded hardware-counter-totals table (shared rule for every subsection).** When the hardware-counter-variance list for a subsection's axis is non-empty (`stats.hardware_counters.variance.by_node` for Node-level, `by_gpu_id` for GPU-ID, `by_gpu` for GPU-level), append a counter table **after** that subsection's gauge (and kernel) content, under a `**Hardware counter totals**` bold lead-in (no extra heading). The compared quantity is each GCD's cumulative counter total (`reduction: total`), a FLOPS-imbalance proxy. Render it **transposed** — one row per counter (`entry.counter`), columns `Min | Typical | Max` (`min.value`; `p50` for large-n or the median of `all` for small-n; `max.value`). Convert `KiB` entries (`FETCH_SIZE`/`WRITE_SIZE`) per Unit Selection and give counts an `M`/`G` suffix; add no `cv`/`n`/spread columns. Factual tone only — never call a GCD a straggler.
 
 **Folded RCCL table (shared rule for every subsection).** When `stats.rccl` is non-null and its variance list for the subsection's axis is non-empty, append it **last**, under a `**RCCL**` bold lead-in (no extra heading). Render it **transposed** — one row per entry, labelled `<collective> calls` for `collective_calls` entries and `Communicator init wait` for the init entry, columns `Min | Typical | Max` (same sources as the folded kernel table). Call counts are dimensionless; convert init wait ns → s per Unit Selection. Init wait only appears at GPU level. Add no `cv`/`n`/spread columns.
 
@@ -440,7 +440,7 @@ Each row keeps the source metric's native unit (no upscaling to a common base) �
 | `B/s` | KB/s ÷ 1e3, MB/s ÷ 1e6, GB/s ÷ 1e9 (decimal prefixes are conventional for throughput) |
 | `KiB/s` | MiB/s ÷ 1024, GiB/s ÷ 1024², TiB/s ÷ 1024³ (use binary prefixes since the base is binary) |
 | `J` | Wh ÷ 3,600, kWh ÷ 3,600,000, MWh ÷ 3,600,000,000 |
-| `W`, `MHz`, `°C`, `%` | no conversion |
+| `W`, `MHz`, `°C`, `%`, `cores` | no conversion |
 
 Pick the largest unit that yields a value ≥ 1 (with sensible rounding). For a gauge row, choose the unit using `max` so all rows in the table share scale; for counter rows, use `total`.
 
@@ -510,5 +510,5 @@ Verbose mode also expands `stats.kernels.top` from the top 10 to **all `num_kern
 - **Minimize table notes** — only include notes for non-obvious things.
 - **Uniformity notes in Variance** — single sentence when nothing to report. Do not render `cv`, `n`, or percentile values in the variance tables or the gauge table; they are gating tools only.
 - **GPU table: omit MCLK, CU occupancy.**
-- **Host metrics: CPU utilization and memory only** — omit load average.
+- **Host metrics: CPU busy cores and memory only** — omit load average.
 - **Data collection quality: omit gap percentiles and onset range.**

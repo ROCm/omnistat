@@ -140,7 +140,7 @@ Step resolution significantly affects observed statistics. Coarse steps (e.g., 6
 
 The step each subcommand uses, how `--interval` changes it, and the TSDB point limit on long jobs are under *Step Selection* in [reference/inspect.md](reference/inspect.md).
 
-**On a TSDB, the step is coarser than the data** when sampling is sub-second, in the health indicators, and always in the kernel, RAS, annotation and FOM sections. When that affects a finding, state the resolution gap in the report, especially for peaks and percentiles.
+**On a TSDB, the step is coarser than the data** when sampling is sub-second, on jobs longer than 90,000 sampling intervals, and in the thermal and push indicators; kernel, RCCL, RAS, annotation and FOM figures read every sample in the window. When that affects a finding, state the resolution gap in the report, especially for peaks and percentiles.
 
 **Critical rule for peak metrics:** If peak FOM, peak utilization, or peak throughput appears degraded, **always re-verify at the finest feasible step** (using `query` with an explicit `--step`) before concluding there is a peak performance difference. Apparent peak degradation is frequently an artifact of temporal averaging — the true peaks may be identical across jobs. Do not claim peak performance differs without checking at fine resolution.
 
@@ -161,13 +161,13 @@ Review the coverage portion of the health report for:
 - **Missing nodes**: `expected_nodes` vs `reporting_nodes` — any gap means some nodes never reported
 - **Activation stagger**: `activation_stagger_seconds` — how long it took for all nodes to start reporting. A spread >5% of total job duration is significant and means early-job statistics are skewed by partial participation
 - **Deactivation stagger**: `deactivation_stagger_seconds` — same for shutdown. Large spread means late-job statistics are unreliable
-- **Sampling gaps**: `nodes_with_gaps` and `total_gaps` — gaps are reported only as counts, not per-gap timing. To localize them (e.g., distinguish a clustered systemic event from distributed per-node issues), drill down with `timeseries`/`query`
+- **Sampling gaps**: `nodes_with_gaps` and `total_gaps` — counts only, from each node's raw sample times: a gap is a spacing over three times the sampling interval (at least 1 s) or the nodes' median spacing, whichever is longer. To localize them (e.g., distinguish a clustered systemic event from distributed per-node issues), on a TSDB export the raw sample times, `curl -s $TSDB_URL/api/v1/export -d 'match[]=rmsjob_info{jobid="JOBID"}' > $SCRATCH/samples.jsonl` (one JSON line per series: merge a node's lines by `metric.instance`; `timestamps` in ms), not `timeseries`, whose grid bridges short gaps; in CSV mode, `timeseries` lists every exported sample
 - **Reporting duration**: `reporting_duration_per_node_seconds` (a `{mean, min, max}` object) — nodes with significantly shorter reporting durations may have crashed or been evicted mid-job
 
 #### Hardware health (`health`)
 
 Review the health report for:
-- **RAS errors**: Any hardware errors during the job. This check needs `rocm_ras_*` metrics (listed by `db info`); without them, report RAS as not collected, not as clean. With them, `health` compares the counters only at coarse-step points (*Step Selection* in [reference/inspect.md](reference/inspect.md)) and can miss errors, so read each listed counter with `timeseries --metric <name> > $SCRATCH/<name>.json`: a series' last value minus its first is that GPU's errors during the job. Any uncorrectable error is critical (*RAS Error Interpretation* in [reference/domain.md](reference/domain.md))
+- **RAS errors**: Any hardware errors during the job. This check needs `rocm_ras_*` metrics (listed by `db info`); without them, report RAS as not collected, not as clean. Any uncorrectable error is critical (*RAS Error Interpretation* in [reference/domain.md](reference/domain.md))
 - **Thermal issues**: GPUs running hot
 - **Power anomalies**: not a `health` check. Power series that read 0 W for the whole job are left out of `stats` (expected for MI250X odd cards); `timeseries --metric rocm_average_socket_power_watts` keeps them, so use it to find a GPU that reported no power
 - **Push health**: Whether pushing samples to the TSDB took longer than the configured push interval (a data-collection signal, not an application metric). This check needs `omnistat_perf_push_background_seconds` (listed by `db info`; runs shorter than about two push intervals have none); without it, say push timings were not recorded, not that pushes were normal
@@ -187,7 +187,7 @@ The job's `stats` are **already in the baseline report** (`report_JOBID.json` �
 omnistat-inspect --tsdb-url $TSDB_URL --cache-dir $SCRATCH/cache job JOBID stats > $SCRATCH/stats_JOBID.json
 ```
 
-The `stats` block has keys `gauges`, `counters`, `hardware_counters`, `kernels`, `rccl`, and `variance`; `hardware_counters`, `kernels` and `rccl` are `null` when their collector was off. `rccl` needs an `omnistat-inspect` newer than Omnistat 1.16, the release that added RCCL tracing. With an older `omnistat-inspect`, `stats` has no `rccl` key: never conclude that RCCL tracing was off; if `db info` lists `omnistat_rccl_*`, read those series with `timeseries` or `query` instead. `gauges` and `counters` are lists of rows identified by `name` (the metric) and `label`: a gauge row carries `mean`, `min`, `max`, `n`, `cv`, `unit` and `percentiles` (`{p5, p25, p50, p75, p95}`); a counter row (a cumulative metric such as bytes or energy) carries its job delta as `total`, and `unit`. Standalone `stats` prints these keys at the top level of its output, with no `stats` wrapper. The `cv` (coefficient of variation) field measures relative dispersion — high CV indicates non-uniform distribution across GPUs or nodes.
+The `stats` block has keys `gauges`, `counters`, `hardware_counters`, `kernels`, `rccl`, and `variance`; `hardware_counters`, `kernels` and `rccl` are `null` when the window holds no data from their collector (for a `--start`/`--end` window, see *Job-context flexibility* in [reference/inspect.md](reference/inspect.md)). `rccl` needs an `omnistat-inspect` newer than Omnistat 1.16, the release that added RCCL tracing; with an older `omnistat-inspect`, `stats` has no `rccl` key: never conclude that RCCL tracing was off; if `db info` lists `omnistat_rccl_*`, read those series with `timeseries` or `query` instead. `gauges` and `counters` are lists of rows identified by `name` (the metric) and `label`: a gauge row carries `mean`, `min`, `max`, `n`, `cv`, `unit` and `percentiles` (`{p5, p25, p50, p75, p95}`); a counter row (a cumulative metric such as bytes or energy) carries its job delta as `total`, and `unit`. With GPU energy or power collected, `counters` starts with GPU `Energy` (J): the rise of `rocm_energy_joules`, else the integral of `rocm_average_socket_power_watts` (`name` says which). Standalone `stats` prints these keys at the top level of its output, with no `stats` wrapper. The `cv` (coefficient of variation) field measures relative dispersion — high CV indicates non-uniform distribution across GPUs or nodes.
 
 #### Step 2: Identify anomalous metrics
 
@@ -212,7 +212,7 @@ Use `--verbose` to force full per-entity arrays even for large jobs. On large jo
 omnistat-inspect --tsdb-url $TSDB_URL --cache-dir $SCRATCH/cache job JOBID stats --cv-threshold 0.02 --verbose > $SCRATCH/stats_verbose_JOBID.json
 ```
 
-On very long jobs these queries can exceed the TSDB's points-per-series limit (see Step Selection); if one is rejected, rerun with a coarser `--interval`.
+On a job longer than 90,000 sampling intervals these calls read at a coarser step, and a `too many points` error needs a coarser `--interval`: see *Step Selection* in [reference/inspect.md](reference/inspect.md).
 
 The variance breakdown answers critical questions that the global summary cannot:
 - Is the anomaly systemic (all nodes/GPUs equally affected) or localized?
@@ -397,7 +397,7 @@ When comparing healthy and degraded jobs, systematically check each potential ca
 | **Iteration duration** | Per-iteration wall-clock time | Communication/I/O overhead |
 | **Node balance** | Per-node metric CV and min/max spread | Straggler nodes |
 | **GPU-ID balance** | Per-card statistics within nodes | Specific GPU failures |
-| **CPU utilization** | Mean active cores, load1, temporal profiles | CPU contention |
+| **CPU busy cores** | Mean busy cores, load1, temporal profiles | CPU contention |
 | **Memory** | VRAM usage, HBM clocks (MCLK), HBM temperature | Memory issues |
 | **Network throughput** | Per-interface rates while traffic flowed (from `timeseries`), total bytes per node | Network bottleneck |
 | **Hardware health** | RAS errors (if collected), temperatures; GPUs that reported no power (`timeseries`) | Hardware failures |
@@ -473,7 +473,7 @@ When presenting analysis results:
 
 The analysis is a **single self-contained document** so a reader needs nothing else. Order the sections as follows:
 
-1. **Findings Summary.** A short executive summary at the very top — lead with what is unusual or noteworthy (guideline 1). Render it as a single uniform bullet list of **at most 5 items**, each a short, scannable sentence (one observation per bullet; avoid long multi-clause sentences). **Do not** add a separate "Health status: OK" lead line above the list; instead fold health in as the **first bullet**, naming only the checks the data supports ("**No health problems flagged** — no RAS errors, no GPU at 90 °C or above, complete data collection", writing "no RAS errors" only after reading the counters as described under *Hardware health*; when `db info` lists no `rocm_ras_*`, as in every CSV export, end with "RAS counters not collected" instead; an empty `indicators` list does not show that RAS was checked). When the job has health issues, that first bullet states them and is usually the most important finding. Keep it brief — full detail lives in the Detailed Findings and Analysis section below.
+1. **Findings Summary.** A short executive summary at the very top — lead with what is unusual or noteworthy (guideline 1). Render it as a single uniform bullet list of **at most 5 items**, each a short, scannable sentence (one observation per bullet; avoid long multi-clause sentences). **Do not** add a separate "Health status: OK" lead line above the list; instead fold health in as the **first bullet**, naming only the checks the data supports ("**No health problems flagged** — no RAS errors, no GPU at 90 °C or above, complete data collection", writing "no RAS errors" only when `db info` lists `rocm_ras_*` (an empty `indicators` list alone does not show that RAS was checked); otherwise, as in every CSV export, end with "RAS counters not collected"). When the job has health issues, that first bullet states them and is usually the most important finding. Keep it brief — full detail lives in the Detailed Findings and Analysis section below.
 2. **Detailed Findings and Analysis.** The heart of the omnistat-job-analysis value-add — observations, hypotheses (clearly labeled), cross-metric reasoning, comparative analysis, and conclusions. This is where interpretation belongs: dispersion (CV), distribution shape, per-node/per-GPU outliers, and what they imply. Include the query resolution / resolution-gap note here (guideline 8): state the step/resolution used and, when the query step is much coarser than the sampling interval, which findings may be affected.
 3. **Analysis Metadata** at the very end (guideline 9). This is the **single consolidated metadata + tracking table** for the whole document. Render it as one `Field | Value` table containing: Database; Report generated; Number of turns; Total queries; Total query time; Subcommands used; Query resolution; Sampling interval.
 

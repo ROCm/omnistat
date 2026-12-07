@@ -142,7 +142,7 @@ grep -iE "rocprofiler|perf_event|paranoid|Unsupported counter" exporter.log | he
 - `constant` and `gpu-id` values accumulate from exporter start: use rates or last-minus-first over the application's window, and per-window deltas when several runs share one exporter session.
 - `omnistat-query --export` writes `omnistat-rocprofiler.gpu.csv` when counter data exists.
 - `omnistat-query`'s FLOPS and HBM figures assume accumulating values. With `gpu-id`, its totals cover only the GPUs that sampled each set (with Lux `flops_gpuid`, FP64/FP32 VALU on 3 of 8 GPUs per node, FP8/FP6F4 on 2 of 8), so scale them yourself, which is valid only for symmetric workloads. With `periodic`, the report totals do not apply (they assume accumulating values); use the per-interval values. Per-GPU HBM averages are unaffected.
-- FLOPS: `omnistat-query` counts 64 operations per VALU instruction (FMA twice) and 512 per `MFMA_MOPS`; it treats FETCH_SIZE and WRITE_SIZE as KB.
+- FLOPS: `omnistat-query` counts 64 operations per VALU instruction (FMA twice) and 512 per `MFMA_MOPS`; it treats FETCH_SIZE and WRITE_SIZE as KiB.
 - The counter `card` label is the exporter's ROCProfiler GPU index. 
 - Collector cost per sample is `omnistat_perf_runtime_seconds{collector="rocprofiler_sdk"}` when `enable_perf_collector_subtimers = True` (set in the Lux config).
 - Do not mix in legacy paths: `enable_rocprofiler_legacy` (its `metrics` option and `omnistat_rocprofiler` metric), or `HSA_TOOLS_LIB` / `HSA_TOOLS_ROCPROFILER_V1_TOOLS`.
