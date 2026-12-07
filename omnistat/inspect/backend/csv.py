@@ -68,6 +68,10 @@ class CsvDataSource(DataSource):
         self._csv_end: datetime | None = None
         self._load_all()
 
+    def source_id(self) -> str:
+        # Cached results are keyed on the source: a re-export must change it.
+        return f"csv:{os.path.abspath(self.csv_dir)}:{self._files_key[:16]}"
+
     # -- Caching ---------------------------------------------------------
 
     @staticmethod
@@ -126,7 +130,7 @@ class CsvDataSource(DataSource):
             raise FileNotFoundError(f"No CSV files found in {self.csv_dir}")
 
         path = self._cache_path()
-        key = self._cache_key(files)
+        key = self._files_key = self._cache_key(files)
         if self._load_cache(path, key):
             return
 

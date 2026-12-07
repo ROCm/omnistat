@@ -516,6 +516,11 @@ class TestJsonStore:
         path = store._path(jobid, "context")
         assert os.path.basename(path) == f"{jobid}.context.json"
 
+    def test_get_miss_earlier_version(self, tmp_path):
+        """An entry written by an earlier inspect version (none recorded) is a miss."""
+        (tmp_path / "j1.stats.json").write_text('{"source_id": "csv:/x", "params": null, "data": {"v": 1}}')
+        assert JsonStore(str(tmp_path)).get("j1", "stats", "csv:/x") is None
+
     def test_corrupt_json_returns_none(self, tmp_path):
         """A corrupt cache file yields a miss rather than raising."""
         store = JsonStore(str(tmp_path))
@@ -1000,6 +1005,12 @@ class TestCore:
         job_ds.sampling_interval = 30.0
         m.get()
         assert m.calls == 3
+
+    def test_reexport_changes_source_id(self, job_ds, tmp_path):
+        """Re-exporting into the same CSV directory changes the source id that cached results are keyed on."""
+        mtime = (tmp_path / "util.csv").stat().st_mtime_ns + 10**9
+        os.utime(tmp_path / "util.csv", ns=(mtime, mtime))
+        assert CsvDataSource(str(tmp_path)).source_id() != job_ds.source_id()
 
     def test_explicit_interval_wins_and_is_not_saved(self, tmp_path):
         """--interval beats a cached snapshot's interval and is never saved into one."""
