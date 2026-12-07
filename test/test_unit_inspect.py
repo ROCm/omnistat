@@ -44,7 +44,7 @@ from omnistat.inspect.backend.base import DataSource, QueryLedger
 from omnistat.inspect.backend.csv import CsvDataSource
 from omnistat.inspect.backend.tsdb import TsdbDataSource, _escape_label_value, _matchers
 from omnistat.inspect.cache import JsonStore
-from omnistat.inspect.cli import _parse_ts
+from omnistat.inspect.cli import _parse_ts, build_parser
 from omnistat.inspect.constants import VM_MAX_POINTS
 from omnistat.inspect.helpers import auto_step, compute_step
 from omnistat.inspect.job.context import JobContext
@@ -1118,6 +1118,13 @@ class TestCli:
     def test_parse_ts_accepts_z(self):
         """A trailing Z parses on every supported Python, not only 3.11+."""
         assert _parse_ts("2024-01-01T00:00:00Z") == datetime(2024, 1, 1, tzinfo=timezone.utc)
+
+    def test_version(self, monkeypatch, capsys):
+        """--version prints the Omnistat version and exits 0, without a data source."""
+        monkeypatch.setattr("omnistat.utils.getVersion", lambda: "9.9.9")
+        with pytest.raises(SystemExit) as exc:
+            build_parser().parse_args(["--version"])
+        assert (exc.value.code, capsys.readouterr().out) == (0, "omnistat-inspect 9.9.9\n")
 
 
 # ---------------------------------------------------------------------------
