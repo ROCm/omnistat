@@ -1040,7 +1040,7 @@ class TestCore:
         assert m.calls == 1
 
     def test_module_cache_keyed_on_window_and_interval(self, job_ds, tmp_path):
-        """A cached result is rebuilt when the window or the interval changes."""
+        """A cached result is rebuilt when the window, the interval or the step changes."""
         m = _CountingModule(job_ds, JsonStore(str(tmp_path)))
         m.calls = 0
         m.get()
@@ -1048,7 +1048,9 @@ class TestCore:
         m.get()
         job_ds.sampling_interval = 30.0
         m.get()
-        assert m.calls == 3
+        job_ds.auto_step = lambda: 60.0  # e.g. a long job read without --interval
+        m.get()
+        assert m.calls == 4
 
     def test_reexport_changes_source_id(self, job_ds, tmp_path):
         """Re-exporting into the same CSV directory changes the source id that cached results are keyed on."""

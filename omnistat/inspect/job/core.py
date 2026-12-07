@@ -195,7 +195,7 @@ class Module:
         return {k: getattr(self.p, k) for k in self.param_defaults}
 
     def _cache_params(self) -> dict[str, Any]:
-        """Module knobs plus the window and sampling interval they were computed over.
+        """Module knobs plus the window, sampling interval and step they were computed over.
 
         A cached result is only valid for that window and step, so a different
         ``--start``/``--end`` or ``--interval`` must miss rather than be served
@@ -208,6 +208,7 @@ class Module:
             "end_time": ctx["end_time"],
             "sampling_interval": ctx["sampling_interval"],
             "end_is_last_sample": ctx["end_is_last_sample"],
+            "step": self.ds.auto_step(),
         }
 
     def build(self) -> Any:
