@@ -56,6 +56,11 @@ CACHE_VERSION = 1
 # series_rollups functions other than increase and increase_pure, on a series' rows in the window.
 _ROLLUPS = {
     "delta_prometheus": lambda ts, values: values[-1] - values[0],
+    "last_over_time": lambda ts, values: values[-1],
+    "max_over_time": lambda ts, values: values.max(),
+    "min_over_time": lambda ts, values: values.min(),
+    "count_over_time": lambda ts, values: len(values),
+    "tfirst_over_time": lambda ts, values: ts[0],
 }
 
 

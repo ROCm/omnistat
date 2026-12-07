@@ -36,6 +36,7 @@ from omnistat.inspect.backend.tsdb import TsdbDataSource
 from omnistat.inspect.job.context import JobContext
 from omnistat.inspect.job.core import Job
 from omnistat.inspect.job.health import Health
+from omnistat.inspect.job.info import Info
 from omnistat.inspect.job.stats import Stats
 from omnistat.utils import readConfig
 
@@ -192,3 +193,45 @@ def test_ras_errors_in_the_window():
     ds = TsdbDataSource(URL)
     assert ds.discover_job(jobid)
     assert {i["card"]: i["delta"] for i in Health(ds)._check_ras()} == {"0": 2}
+
+
+def test_short_job_overview():
+    """A 20 s job's overview lists both nodes, the larger GPU count and the GPU versions."""
+    jobid, t0 = new_jobid(), int(time.time()) - 7200
+    series = []
+    for host, offset, gpus in ((f"a-{jobid}", 0.25, 4), (f"b-{jobid}", 0.53, 8)):
+        times = [t0 + offset + i for i in range(21)]
+        version = {"instance": host, "type": "MI300X", "driver_ver": "6.1", "vbios": "v1"}
+        series += node_series(jobid, host, times) + [
+            ("rocm_num_gpus", {"instance": host}, [(t, gpus) for t in times]),
+            ("rocm_version_info", version, [(t, 1) for t in times]),
+        ]
+    import_series(series)
+
+    ds = TsdbDataSource(URL)
+    assert ds.discover_job(jobid)
+    info = Info(ds).build()
+    assert (info["num_nodes"], info["num_gpus"], info["user"], info["partition"]) == (2, 16, "u", "p")
+    assert (info["gpu_type"], info["driver_version"], info["vbios_version"]) == (["MI300X"], ["6.1"], ["v1"])
+
+
+def test_annotations_and_fom():
+    """Markers in the order they began; FOM statistics over every point, one stamped after the last job sample."""
+    jobid, host = new_jobid(), f"node-{new_jobid()}"
+    t0 = int(time.time()) - 7200 - 4440 + 0.25
+    times = [t0 + 10 * i for i in range(445)]  # 74 minutes: the coarse grid point is at 3600 s
+    fom = [(t0 + 5 + 70 * k, 100 + k) for k in range(63)] + [(times[-1] + 5, 50)]
+    marker = {"instance": host, "jobid": jobid}
+    series = node_series(jobid, host, times, 10) + [
+        ("rmsjob_annotations", {**marker, "marker": "b-early"}, [(t0 + s, 1) for s in range(100, 201, 10)]),
+        ("rmsjob_annotations", {**marker, "marker": "a-late"}, [(t0 + s, 1) for s in range(3700, 3801, 10)]),
+        ("omnistat_fom", {"instance": host, "name": "tput"}, fom),
+    ]
+    import_series(series)
+
+    ds = TsdbDataSource(URL)
+    assert ds.discover_job(jobid)
+    info = Info(ds).build()
+    assert info["annotations"] == ["b-early", "a-late"]
+    entry = {"name": "tput", "instance": host, "min": 50, "max": 162, "last": 50, "num_points": 64}
+    assert info["figure_of_merit"] == [entry]

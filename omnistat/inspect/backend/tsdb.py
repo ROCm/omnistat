@@ -223,19 +223,23 @@ class TsdbDataSource(DataSource):
     def get_label_for_series(self, metric: str) -> str:
         return "instance"
 
-    def series_rollups(self, metric, func, since=None, end_pad=0.0):
+    def series_rollups(self, metric, func, since=None, end_pad=0.0, join=True):
         """One instant ``func(metric[W])`` at the window's end, joined on the job's nodes.
 
+        ``join=False`` puts the job's matchers on the metric (``rmsjob_info``).
         ``W`` is 1 ms longer than the window, as VictoriaMetrics windows are
         open on the left. It reads the samples of a range query over the window
         but returns one point per series.
         """
         at = self.end_time + timedelta(seconds=end_pad)
         window = f"[{round((at - (since or self.start_time)).total_seconds() * 1000) + 1}ms]"
-        scope = f"max by (instance) (last_over_time({self._job_selector()}{window}))"
         # VictoriaMetrics v1.109's increase_pure(m[W]) also counts the last value of a session ended before the window.
         rollup = f'aggr_over_time(("{func}"), ' if func == "increase_pure" else f"{func}("
-        promql = f"{rollup}{metric}{window}) * on (instance) group_left() ({scope})"
+        if join:
+            scope = f"max by (instance) (last_over_time({self._job_selector()}{window}))"
+            promql = f"{rollup}{metric}{window}) * on (instance) group_left() ({scope})"
+        else:
+            promql = f"{rollup}{self._scoped_selector(metric, join=False)}{window})"
         rows = self._query_range(promql, at, at, _LOOKBEHIND)
         return [(r["metric"], float(r["values"][-1][1])) for r in rows]
 
@@ -426,13 +430,11 @@ class TsdbDataSource(DataSource):
             self._populate_metadata()
 
     def _populate_metadata(self) -> None:
+        """The overview's metadata, from one rollup per metric over the window: every node in it counts."""
         if self.hosts:
             return
-        step = self.coarse_step()
-        rms = self._query_range(self._job_selector(), self.start_time, self.end_time, step)
         hosts = set()
-        for r in rms:
-            m = r.get("metric", {})
+        for m, _ in self.series_rollups("rmsjob_info", "last_over_time", join=False):
             host = m.get("instance")
             if host:
                 hosts.add(host)
@@ -441,26 +443,11 @@ class TsdbDataSource(DataSource):
             self.nodes_label = self.nodes_label or m.get("nodes")
         self.hosts = sorted(hosts)
 
-        gpus_results = self._query_range(
-            f"rocm_num_gpus * on (instance) group_left() (max by (instance) ({self._job_selector()}))",
-            self.start_time,
-            self.end_time,
-            step,
-        )
-        for r in gpus_results:
-            values = [float(v[1]) for v in r.get("values", []) if v[1] != "NaN"]
-            if values:
-                self.gpus_per_node = int(max(values))
-                break
+        gpus = [v for _, v in self.series_rollups("rocm_num_gpus", "max_over_time")]
+        if gpus:
+            self.gpus_per_node = int(max(gpus))
 
-        version = self._query_range(
-            f"rocm_version_info * on (instance) group_left() (max by (instance) ({self._job_selector()}))",
-            self.start_time,
-            self.end_time,
-            step,
-        )
-        for r in version:
-            m = r.get("metric", {})
+        for m, _ in self.series_rollups("rocm_version_info", "last_over_time"):
             gtype = m.get("type", "")
             if gtype:
                 self.gpu_types.add(gtype)
