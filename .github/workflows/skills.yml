@@ -99,7 +99,7 @@ jobs:
           if-no-files-found: warn
 
   behavioral:
-    name: Behavioral (${{ matrix.skill }})
+    name: Behavioral
     needs: structural
     if: ${{ github.event_name == 'workflow_dispatch' && inputs.behavioral }}
     runs-on: [linux-gfx942-1gpu-ccs-csp-ossci-rocm]
