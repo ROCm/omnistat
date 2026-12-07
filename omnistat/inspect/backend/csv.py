@@ -323,6 +323,7 @@ class CsvDataSource(DataSource):
         self.jobid = jobid
         self.start_time = self._csv_start
         self.end_time = self._csv_end
+        self.end_is_last_sample = True
         if self.start_time is None:
             return False
 

@@ -207,6 +207,7 @@ class Module:
             "start_time": ctx["start_time"],
             "end_time": ctx["end_time"],
             "sampling_interval": ctx["sampling_interval"],
+            "end_is_last_sample": ctx["end_is_last_sample"],
         }
 
     def build(self) -> Any:

@@ -117,6 +117,9 @@ class DataSource(ABC):
         self.jobid = None
         self.start_time = None
         self.end_time = None
+        # Whether end_time is the job's last sample (discovery) rather than the
+        # end of an explicit --start/--end window.
+        self.end_is_last_sample = False
         self.sampling_interval = sampling_interval
         self.hosts = []
         self.gpu_types: set[str] = set()
@@ -180,6 +183,7 @@ class DataSource(ABC):
             start_time=self.start_time,
             end_time=self.end_time,
             sampling_interval=self.sampling_interval,
+            end_is_last_sample=self.end_is_last_sample,
         )
 
     def bind_context(self, ctx) -> None:
@@ -191,6 +195,7 @@ class DataSource(ABC):
         self.jobid = ctx.jobid
         self.start_time = ctx.start_time
         self.end_time = ctx.end_time
+        self.end_is_last_sample = ctx.end_is_last_sample
         # An interval set explicitly (--interval) wins over the one recorded at
         # discovery.
         if self.sampling_interval is None:

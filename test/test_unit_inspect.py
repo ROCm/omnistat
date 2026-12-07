@@ -33,11 +33,13 @@ and pure helpers). No live TSDB and no CLI layer.
 
 import os
 from datetime import datetime, timedelta, timezone
+from types import SimpleNamespace
 
 import numpy as np
 import pytest
 
 from omnistat.inspect import compute
+from omnistat.inspect.backend import tsdb
 from omnistat.inspect.backend.base import DataSource, QueryLedger
 from omnistat.inspect.backend.csv import CsvDataSource
 from omnistat.inspect.backend.tsdb import TsdbDataSource, _escape_label_value, _matchers
@@ -452,12 +454,13 @@ class TestSeriesSet:
 
 class TestJobContext:
     def test_round_trip(self):
-        """to_dict/from_dict preserve jobid, tz-aware datetimes, and interval."""
+        """to_dict/from_dict preserve jobid, tz-aware datetimes, interval, and end_is_last_sample."""
         ctx = JobContext(
             jobid="12345",
             start_time=datetime(2024, 1, 1, 0, 0, 0, tzinfo=timezone.utc),
             end_time=datetime(2024, 1, 1, 1, 0, 0, tzinfo=timezone.utc),
             sampling_interval=10.0,
+            end_is_last_sample=True,
         )
         assert JobContext.from_dict(ctx.to_dict()) == ctx
 
@@ -673,6 +676,27 @@ class TestTsdbMatchers:
         ds.jobid = "42"
         out = ds._scoped_selector("m", literal_filters={"instance": "n1"}, join=False)
         assert out == 'm{jobid="42", jobstep=~".*", instance="n1"}'
+
+
+def test_query_request():
+    """Range queries go out to the millisecond and uncached; requests time out and are not resent after it."""
+    calls = []
+
+    def get(url, params, timeout):
+        calls.append((dict(params), timeout))
+        data = {"result": []} if url.endswith("/query_range") else ["n1"]
+        return SimpleNamespace(ok=True, json=lambda: {"data": data})
+
+    ds = TsdbDataSource("http://tsdb.invalid")
+    ds._session.get = get
+    ds.jobid = "7"
+    ds.start_time, ds.end_time = (datetime.fromtimestamp(t, tz=timezone.utc) for t in (1700000071.672, 1700000681.25))
+    ds.job_query("m", 60.0)
+    assert ds.label_values("instance") == ["n1"]
+    (query, timeout), (_, label_timeout) = calls
+    assert (query["start"], query["end"], query["nocache"]) == ("1700000071.672", "1700000681.250", "1")
+    assert timeout == label_timeout == tsdb.QUERY_TIMEOUT
+    assert ds._session.get_adapter(ds.url).max_retries.read == 0
 
 
 # ---------------------------------------------------------------------------
