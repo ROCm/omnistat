@@ -99,7 +99,7 @@ class Stats(Module):
         step = self.ds.auto_step()
         out: list[dict] = []
         for row in constants.COUNTER_LIST:
-            results = self.ds.job_query(row.name, step)
+            results = self.ds.counter_series(row.name, step)
             deltas = compute.counter_deltas(results)
             if not deltas:
                 continue
@@ -561,7 +561,7 @@ class Stats(Module):
         """
         by_node, by_gpu_id, by_gpu = [], [], []
         for row in constants.COUNTER_LIST:
-            results = self.ds.job_query(row.name, step)
+            results = self.ds.counter_series(row.name, step)
             if not results:
                 continue
             meta = {"source": row.source, "label": row.label, "name": row.name, "unit": row.unit}

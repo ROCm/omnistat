@@ -237,6 +237,10 @@ class DataSource(ABC):
         results = self.job_query(metric, self.auto_step(), literal_filters=literal_filters, regex_filters=regex_filters)
         return compute.per_key_increase(results, key_labels)
 
+    def counter_series(self, metric: str, step: float) -> list[dict]:
+        """Series of a counter whose ``last - first`` per series are its totals in the window."""
+        return self.job_query(metric, step)
+
     def stats_query(self, metric: str, step: float) -> list[dict]:
         """:meth:`job_query` for statistics, which must read each sample once and leave gaps empty."""
         return self.job_query(metric, step)

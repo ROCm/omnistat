@@ -1165,6 +1165,34 @@ class TestJobStats:
         energy = next(c for c in out["counters"] if c["name"] == "omnistat_vendor_energy_joules")
         assert energy["total"] == pytest.approx(800.0)  # 400 + 400
 
+    @pytest.mark.parametrize("window", [None, (100, 200)])
+    def test_proc_io_totals_csv(self, job_ds, tmp_path, caplog, window):
+        """CSV Proc IO totals sum the process inventory: the export's node sums fall when the ranks exit.
+
+        The inventory covers the whole export, so a narrower window has no totals, with one warning.
+        """
+        read = "omnistat_host_io_read_total_bytes"
+        nodes = [{"metric": read, "instance": node} for node in ("node1", "node2")]
+        _write_csv(tmp_path / "proc-io.csv", nodes, [0, 100, 200, 230], [[0, 1.5e9, 3.0003e9, 3e5], [0, 1e6, 2e6, 0]])
+        (tmp_path / "omnistat-host-proc-io-inventory.csv").write_text(
+            "instance,pid,cmd,read_bytes,write_bytes\n"
+            "node1,101,rank,1500000000,1\nnode1,102,rank,1500000000,1\nnode1,300,bash,300000,1\nnode2,201,rank,2000000,0\n"
+        )
+        ds = CsvDataSource(str(tmp_path))
+        assert ds.discover_job("job1")
+        if window:
+            ds.bind_context(JobContext("job1", *(_BASE + timedelta(seconds=t) for t in window), None))
+        with caplog.at_level("WARNING"):
+            stats = Stats(ds).build()
+        totals = {c["name"]: c["total"] for c in stats["counters"]}
+        by_node = {e["name"]: e["all"] for e in stats["variance"]["by_node"]}
+        if window:
+            assert read not in totals and read not in by_node
+            assert len([r for r in caplog.records if "Proc IO" in r.getMessage()]) == 1
+        else:
+            assert totals[read] == 3_002_300_000
+            assert by_node[read] == {"node1": 3_000_300_000, "node2": 2_000_000}
+
     def test_hardware_counters_and_flops(self, job_ds):
         """Hardware counters roll up per-name totals and derive vector FLOPS."""
         hw = Stats(job_ds).build()["hardware_counters"]

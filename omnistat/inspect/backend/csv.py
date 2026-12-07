@@ -53,6 +53,13 @@ logger = logging.getLogger(__name__)
 CACHE_FILENAME = ".omnistat-cache.pkl"
 CACHE_VERSION = 1
 
+# omnistat-query --export sums the Proc IO counters over each node's processes;
+# its process inventory holds each process's total in these columns.
+PROC_IO_COLUMNS = {
+    "omnistat_host_io_read_total_bytes": "read_bytes",
+    "omnistat_host_io_write_total_bytes": "write_bytes",
+}
+
 # series_rollups functions other than increase and increase_pure, on a series' rows in the window.
 _ROLLUPS = {
     "delta_prometheus": lambda ts, values: values[-1] - values[0],
@@ -76,6 +83,7 @@ class CsvDataSource(DataSource):
         self._series: list[dict] = []
         self._csv_start: datetime | None = None
         self._csv_end: datetime | None = None
+        self._proc_io_warned = False
         self._load_all()
 
     def source_id(self) -> str:
@@ -308,6 +316,36 @@ class CsvDataSource(DataSource):
             out.append((s["metric"], float(value)))
         self.ledger.record(f"csv:{func}({metric})", "n/a", time.monotonic() - t0, len(out))
         return out
+
+    def counter_series(self, metric, step):
+        """Proc IO totals from the export's process inventory: one series per node, from 0 to its sum.
+
+        The export's per-node sums fall as processes exit. The inventory covers
+        the whole export, so a narrower window gets no totals. Exports without
+        an inventory (older ones have one column per process) are read as other counters.
+        """
+        column = PROC_IO_COLUMNS.get(metric)
+        if column is None or self._proc_io_totals is None:
+            return super().counter_series(metric, step)
+        if self.start_time > self._csv_start or self.end_time < self._csv_end:
+            if not self._proc_io_warned:
+                logger.warning("Proc IO totals left out: the process inventory covers the whole export only")
+                self._proc_io_warned = True
+            return []
+        start, end = self.start_time.timestamp(), self.end_time.timestamp()
+        return [
+            {"metric": {"__name__": metric, "instance": node}, "values": [[start, "0"], [end, str(total)]]}
+            for node, total in self._proc_io_totals[column].items()
+        ]
+
+    @functools.cached_property
+    def _proc_io_totals(self) -> pd.DataFrame | None:
+        """Per node, the sums of the process inventory's byte columns; None without an inventory."""
+        paths = glob.glob(os.path.join(self.csv_dir, "*host-proc-io-inventory.csv"))
+        if paths:
+            frames = (pd.read_csv(p, usecols=["instance", *PROC_IO_COLUMNS.values()]) for p in paths)
+            return pd.concat(frames).groupby("instance").sum()
+        return None
 
     def label_values(self, label, metric=None, match_filters=None, start=None, end=None):
         # ``start``/``end`` are accepted for signature parity with the TSDB
