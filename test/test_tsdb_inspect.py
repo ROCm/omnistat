@@ -58,7 +58,7 @@ def import_series(series):
         lines.extend(f"{name}{{{matchers}}} {v} {round(t * 1000)}" for t, v in points)
     response = requests.post(URL + "/api/v1/import/prometheus", data="\n".join(lines) + "\n")
     assert response.status_code == 204, response.text
-    requests.get(URL + "/internal/force_flush")
+    requests.post(URL + "/internal/force_flush")
 
 
 def node_series(jobid, host, times, interval=1):

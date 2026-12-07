@@ -311,7 +311,7 @@ class TestKernelTrace:
         lines = [f"{record} {trace.bin_timestamp_ms(i)}" for i in range(-1, trace.num_intervals - 1)]
         response = requests.post(URL + "/api/v1/import/prometheus", data="\n".join(lines) + "\n")
         assert response.status_code == 204, response.text
-        requests.get(URL + "/internal/force_flush")
+        requests.post(URL + "/internal/force_flush")
 
         expected = {}
         for _, _, records in trace.generate_batches():
