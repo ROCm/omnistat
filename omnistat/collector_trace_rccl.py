@@ -170,9 +170,19 @@ class RcclTrace(BinnedTraceCollector):
     def formatMetrics(self, label_defaults, flush=False):
         last_bin = self.__process()
         self.__freeze(last_bin, flush)
-        collective_bins, collective_frozen = self.__collective_ts.pop_frozen()
-        comm_bins, comm_frozen = self.__comm_ts.pop_frozen()
-        return self.__format(collective_bins, collective_frozen, comm_bins, comm_frozen, label_defaults)
+        collective_bins, collective_frozen, collective_new = self.__collective_ts.pop_frozen()
+        comm_bins, comm_frozen, comm_new = self.__comm_ts.pop_frozen()
+        late_start = self._late_opening(collective_bins)
+        return self.__format(
+            collective_bins,
+            collective_frozen,
+            collective_new,
+            comm_bins,
+            comm_frozen,
+            comm_new,
+            late_start,
+            label_defaults,
+        )
 
     def __freeze(self, last_bin, flush):
         """Freeze both series on the same cutoff."""
@@ -236,7 +246,37 @@ class RcclTrace(BinnedTraceCollector):
 
         return last_bin
 
-    def __format(self, collective_bins, collective_running, comm_bins, comm_running, label_defaults):
+    def __format(
+        self,
+        collective_bins,
+        collective_running,
+        collective_new,
+        comm_bins,
+        comm_running,
+        comm_new,
+        late_start,
+        label_defaults,
+    ):
+        # Series open at zero one interval before their first sample, so
+        # consumers see the first interval's count.
+        if late_start is not None:
+            yield f"omnistat_rccl_late_records{{{label_defaults}}} 0 {late_start}".encode()
+            yield b"\n"
+        for interval_bin, (gpu_id, collective, dtype, sbucket, comm_size) in collective_new:
+            start = interval_bin - self._interval_ms
+            labels = f'{label_defaults},card="{gpu_id}",collective="{collective}",datatype="{dtype}",size_bucket="{sbucket}",comm_size="{comm_size}"'
+            yield f"omnistat_rccl_collective_count{{{labels}}} 0 {start}".encode()
+            yield b"\n"
+            yield f"omnistat_rccl_collective_total_bytes{{{labels}}} 0 {start}".encode()
+            yield b"\n"
+        for interval_bin, (gpu_id, nranks) in comm_new:
+            start = interval_bin - self._interval_ms
+            labels = f'{label_defaults},card="{gpu_id}",nranks="{nranks}"'
+            yield f"omnistat_rccl_comm_created_count{{{labels}}} 0 {start}".encode()
+            yield b"\n"
+            yield f"omnistat_rccl_comm_init_total_duration_ns{{{labels}}} 0 {start}".encode()
+            yield b"\n"
+
         # Bins hold per-interval counts; cumulative values are formed here, from
         # where the last push left off.
         for interval_bin, keys in collective_bins:

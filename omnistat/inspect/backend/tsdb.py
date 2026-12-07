@@ -33,16 +33,24 @@ from __future__ import annotations
 import json
 import math
 import time
-import urllib.parse
-import urllib.request
 from datetime import datetime, timedelta, timezone
 
-from prometheus_api_client import PrometheusConnect
+import numpy as np
+import requests
+from requests.adapters import HTTPAdapter
+from urllib3.util.retry import Retry
 
 from omnistat.inspect import compute
 from omnistat.inspect.backend.base import DataSource
-from omnistat.inspect.constants import SCAN_DAYS, SCAN_STEP
+from omnistat.inspect.constants import SCAN_DAYS, SCAN_STEP, VM_MAX_POINTS
 from omnistat.inspect.helpers import build_jobs_summary
+
+# Seconds each request may take.
+QUERY_TIMEOUT = 120
+
+# Step of rollups' instant queries, in seconds: VictoriaMetrics looks this far
+# back for the sample before their window.
+_LOOKBEHIND = 300
 
 
 def _escape_label_value(v: str) -> str:
@@ -78,22 +86,64 @@ class TsdbDataSource(DataSource):
     def __init__(self, url: str, sampling_interval: float | None = None) -> None:
         super().__init__(sampling_interval=sampling_interval)
         self.url = url.rstrip("/")
-        self._prom = PrometheusConnect(url=self.url)
+        # Retries as PrometheusConnect's, but none after a read timeout: that
+        # would send a heavy query again.
+        retry = Retry(total=3, read=0, backoff_factor=1, status_forcelist=(408, 429, 500, 502, 503, 504))
+        self._session = requests.Session()
+        self._session.mount(self.url, HTTPAdapter(max_retries=retry))
 
     # ------------------------------------------------------------------
     # Low-level query helpers
     # ------------------------------------------------------------------
 
+    def _get(self, path: str, params, stream: bool = False):
+        """The ``data`` of a TSDB API response, or the streamed response."""
+        resp = self._session.get(self.url + path, params=params, timeout=QUERY_TIMEOUT, stream=stream)
+        if not resp.ok:
+            raise RuntimeError(f"{path}: HTTP {resp.status_code}: {resp.text[:500]}")
+        return resp if stream else resp.json()["data"]
+
     def _query_range(self, promql: str, start, end, step) -> list[dict]:
+        # To the millisecond: whole seconds drop a last sample whose fraction is
+        # below .5. nocache=1 keeps a server's rollup cache from aligning the
+        # window to the step.
+        params = {
+            "query": promql,
+            "start": f"{start.timestamp():.3f}",
+            "end": f"{end.timestamp():.3f}",
+            "step": str(step),
+            "nocache": "1",
+        }
         t0 = time.monotonic()
-        results = self._prom.custom_query_range(promql, start, end, step=step)
+        results = self._get("/api/v1/query_range", params)["result"]
         elapsed = time.monotonic() - t0
         points = sum(len(r.get("values", [])) for r in results)
         self.ledger.record(promql, str(step), elapsed, points)
         return results
 
+    def _job_window(self, step) -> tuple[datetime, datetime]:
+        """The job window of a range query at ``step``.
+
+        A discovered window, at a step no coarser than the sampling interval,
+        reaches the first grid point at or after the job's last sample, so that
+        point reads it. At whole-second steps its grid starts on a whole second,
+        as millisecond timestamps make large responses bigger and slower. Other
+        windows are sent as given, so nothing after --end or the job's end is
+        read.
+        """
+        start, end = self.start_time, self.end_time
+        try:
+            step = float(step)
+        except ValueError:
+            return start, end
+        if self.end_is_last_sample and 0 < step <= (self.sampling_interval or 1.0):
+            if step.is_integer():
+                start = datetime.fromtimestamp(math.ceil(start.timestamp()), tz=timezone.utc)
+            end += timedelta(seconds=step - 0.001)
+        return start, end
+
     def raw_query_range(self, promql, step) -> list[dict]:
-        return self._query_range(promql, self.start_time, self.end_time, step)
+        return self._query_range(promql, *self._job_window(step), step)
 
     def _job_selector(self) -> str:
         return f'rmsjob_info{{jobid="{self.jobid}", jobstep=~".*"}}'
@@ -104,12 +154,16 @@ class TsdbDataSource(DataSource):
         literal_filters: dict[str, str] | None = None,
         regex_filters: dict[str, str] | None = None,
         join: bool = True,
+        lookback: float | None = None,
     ) -> str:
         matchers = _matchers(literal_filters, regex_filters)
         selector = metric
         if matchers:
             selector = f"{metric}{{{matchers}}}"
         if join:
+            if lookback:
+                # Each grid point reads the last sample within ``lookback``; the join keeps its default.
+                selector = f"default_rollup({selector}[{round(lookback * 1000)}ms])"
             join_expr = f"max by (instance) ({self._job_selector()})"
             return f"{selector} * on (instance) group_left() ({join_expr})"
         inner = f'jobid="{self.jobid}", jobstep=~".*"'
@@ -121,18 +175,55 @@ class TsdbDataSource(DataSource):
     # DataSource API
     # ------------------------------------------------------------------
 
+    def auto_step(self):
+        """As the base step, coarser where a range query over the job would pass the server's points limit.
+
+        A step given with --interval is used as is, e.g. for a server started with a higher limit.
+        """
+        step = super().auto_step()
+        if self.interval_given or self.start_time is None or self.end_time is None:
+            return step
+        return max(step, math.ceil(self.job_duration / (VM_MAX_POINTS - 1)))
+
     def job_query(
         self, metric, step, literal_filters=None, regex_filters=None, join=True, aggregate=None, start=None, end=None
     ):
         promql = self._scoped_selector(metric, literal_filters, regex_filters, join)
         if aggregate:
             promql = f"{aggregate}({promql})"
-        q_start = start if start is not None else self.start_time
-        q_end = end if end is not None else self.end_time
-        return self._query_range(promql, q_start, q_end, step)
+        job_start, job_end = self._job_window(step)
+        return self._query_range(promql, start or job_start, end or job_end, step)
+
+    def stats_query(self, metric, step):
+        """Each grid point reads the last sample within one step: gaps stay empty and each sample counts once."""
+        return self._query_range(self._scoped_selector(metric, lookback=step), *self._job_window(step), step)
+
+    def job_sample_times(self):
+        """Exported (``/api/v1/export``): each ``rmsjob_info`` sample to the millisecond, with no grid.
+
+        Jobs with more samples per node than a range query returns read the grid instead, as range queries do.
+        """
+        if self.job_duration / (self.sampling_interval or 1.0) > VM_MAX_POINTS:
+            return super().job_sample_times()
+        selector = self._job_selector()
+        params = {
+            "match[]": selector,
+            "start": f"{self.start_time.timestamp():.3f}",
+            "end": f"{self.end_time.timestamp():.3f}",
+        }
+        t0, points, times = time.monotonic(), 0, {}
+        with self._get("/api/v1/export", params, stream=True) as resp:
+            for line in resp.iter_lines(chunk_size=1 << 20):
+                row = json.loads(line)
+                values = np.array(row["values"], dtype=float)
+                ms = np.array(row["timestamps"], dtype=float)[~np.isnan(values)]  # stale markers are NaN
+                if ms.size:
+                    points += ms.size
+                    times.setdefault(row["metric"].get("instance", "unknown"), []).append(ms)
+        self.ledger.record(f"export {selector}", "raw", time.monotonic() - t0, points)
+        return {node: np.unique(np.concatenate(parts)) / 1000 for node, parts in times.items()}
 
     def label_values(self, label, metric=None, match_filters=None, start=None, end=None):
-        url = f"{self.url}/api/v1/label/{urllib.parse.quote(label, safe='')}/values"
         params = []
         if metric or match_filters:
             parts = []
@@ -151,27 +242,17 @@ class TsdbDataSource(DataSource):
             ps, pe = self.padded_range()
             params.append(("start", str(int(ps.timestamp()))))
             params.append(("end", str(int(pe.timestamp()))))
-        if params:
-            url = f"{url}?{urllib.parse.urlencode(params)}"
 
         t0 = time.monotonic()
-        with urllib.request.urlopen(url, timeout=30) as resp:
-            payload = json.loads(resp.read().decode("utf-8"))
+        data = self._get(f"/api/v1/label/{label}/values", params) or []
         elapsed = time.monotonic() - t0
-        data = payload.get("data", []) or []
         self.ledger.record(f"label_values({label})", "n/a", elapsed, len(data))
-        if payload.get("status") != "success":
-            return []
         return data
 
     def agg_by_label(self, metric, label, step, literal_filters=None, regex_filters=None):
-        matchers = _matchers(literal_filters, regex_filters)
-        selector = metric
-        if matchers:
-            selector = f"{metric}{{{matchers}}}"
-        join_expr = f"max by (instance) ({self._job_selector()})"
-        promql = f"avg by ({label}) ({selector} * on (instance) group_left() ({join_expr}))"
-        results = self._query_range(promql, self.start_time, self.end_time, step)
+        # For statistics, as stats_query.
+        promql = f"avg by ({label}) ({self._scoped_selector(metric, literal_filters, regex_filters, lookback=step)})"
+        results = self._query_range(promql, *self._job_window(step), step)
         out: dict[str, float] = {}
         for r in results:
             key = r.get("metric", {}).get(label, "unknown")
@@ -182,6 +263,26 @@ class TsdbDataSource(DataSource):
 
     def get_label_for_series(self, metric: str) -> str:
         return "instance"
+
+    def series_rollups(self, metric, func, since=None, end_pad=0.0, join=True):
+        """One instant ``func(metric[W])`` at the window's end, joined on the job's nodes.
+
+        ``join=False`` puts the job's matchers on the metric (``rmsjob_info``).
+        ``W`` is 1 ms longer than the window, as VictoriaMetrics windows are
+        open on the left. It reads the samples of a range query over the window
+        but returns one point per series.
+        """
+        at = self.end_time + timedelta(seconds=end_pad)
+        window = f"[{round((at - (since or self.start_time)).total_seconds() * 1000) + 1}ms]"
+        # VictoriaMetrics v1.109's increase_pure(m[W]) also counts the last value of a session ended before the window.
+        rollup = f'aggr_over_time(("{func}"), ' if func == "increase_pure" else f"{func}("
+        if join:
+            scope = f"max by (instance) (last_over_time({self._job_selector()}{window}))"
+            promql = f"{rollup}{metric}{window}) * on (instance) group_left() ({scope})"
+        else:
+            promql = f"{rollup}{self._scoped_selector(metric, join=False)}{window})"
+        rows = self._query_range(promql, at, at, _LOOKBEHIND)
+        return [(r["metric"], float(r["values"][-1][1])) for r in rows]
 
     # ------------------------------------------------------------------
     # Counter increase (server-side reset-aware totals)
@@ -319,8 +420,9 @@ class TsdbDataSource(DataSource):
         self.start_time = start_time
         self.end_time = end_time
         self._discover_sampling_interval()
-        if self.sampling_interval and self.sampling_interval < SCAN_STEP:
-            self._refine_range(self.sampling_interval)
+        # Always: the scan's grid points are not the job's first and last samples.
+        self._refine_range(self.sampling_interval)
+        self.end_is_last_sample = True
         self._populate_metadata()
         return True
 
@@ -369,13 +471,11 @@ class TsdbDataSource(DataSource):
             self._populate_metadata()
 
     def _populate_metadata(self) -> None:
+        """The overview's metadata, from one rollup per metric over the window: every node in it counts."""
         if self.hosts:
             return
-        step = self.coarse_step()
-        rms = self._query_range(self._job_selector(), self.start_time, self.end_time, step)
         hosts = set()
-        for r in rms:
-            m = r.get("metric", {})
+        for m, _ in self.series_rollups("rmsjob_info", "last_over_time", join=False):
             host = m.get("instance")
             if host:
                 hosts.add(host)
@@ -384,26 +484,11 @@ class TsdbDataSource(DataSource):
             self.nodes_label = self.nodes_label or m.get("nodes")
         self.hosts = sorted(hosts)
 
-        gpus_results = self._query_range(
-            f"rocm_num_gpus * on (instance) group_left() (max by (instance) ({self._job_selector()}))",
-            self.start_time,
-            self.end_time,
-            step,
-        )
-        for r in gpus_results:
-            values = [float(v[1]) for v in r.get("values", []) if v[1] != "NaN"]
-            if values:
-                self.gpus_per_node = int(max(values))
-                break
+        gpus = [v for _, v in self.series_rollups("rocm_num_gpus", "max_over_time")]
+        if gpus:
+            self.gpus_per_node = int(max(gpus))
 
-        version = self._query_range(
-            f"rocm_version_info * on (instance) group_left() (max by (instance) ({self._job_selector()}))",
-            self.start_time,
-            self.end_time,
-            step,
-        )
-        for r in version:
-            m = r.get("metric", {})
+        for m, _ in self.series_rollups("rocm_version_info", "last_over_time"):
             gtype = m.get("type", "")
             if gtype:
                 self.gpu_types.add(gtype)
@@ -418,14 +503,17 @@ class TsdbDataSource(DataSource):
         return {"type": "tsdb", "url": self.url}
 
     def db_summary(self):
-        """List the database's jobs and Omnistat metrics (no job context needed)."""
-        now = datetime.now(timezone.utc)
-        wide_start = now - timedelta(days=730)
-        wide_end = now + timedelta(days=1)
+        """List the database's jobs and Omnistat metrics (no job context needed).
 
-        results = self._query_range("rmsjob_info", wide_start, wide_end, "1h")
-        jobs = build_jobs_summary(results)
-        hosts = sorted({r.get("metric", {}).get("instance") for r in results if r.get("metric", {}).get("instance")})
+        One rollup gives the first and last sample of each job's ``rmsjob_info``
+        series over the job lookup horizon. Nodes without a job publish it
+        without a jobid and are left out.
+        """
+        now = datetime.now(timezone.utc) + timedelta(minutes=1)
+        promql = f'aggr_over_time(("tfirst_over_time", "tlast_over_time"), rmsjob_info{{jobid!=""}}[{SCAN_DAYS}d])'
+        samples = [(r["metric"], float(r["values"][-1][1])) for r in self._query_range(promql, now, now, 1)]
+        jobs = build_jobs_summary(samples)
+        hosts = sorted({m["instance"] for m, _ in samples if m.get("instance")})
 
         # Scope the metric listing to the span covered by the jobs found above,
         # so it reflects what those jobs actually collected rather than the

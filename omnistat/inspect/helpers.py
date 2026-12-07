@@ -26,12 +26,13 @@
 
 :func:`compute_step` (finest safe step for an arbitrary window),
 :func:`auto_step` (backend-aware finest step for the whole job), and
-:func:`build_jobs_summary` (per-job rollup of ``rmsjob_info`` results, used by the
+:func:`build_jobs_summary` (per-job rollup of ``rmsjob_info`` sample times, used by the
 ``db info`` command).
 """
 
 from __future__ import annotations
 
+import math
 from datetime import datetime, timezone
 
 from omnistat.inspect.constants import VM_MAX_POINTS
@@ -44,7 +45,8 @@ def compute_step(duration: float, sampling_interval: float | None, max_points: i
     ``max(vm_limit, 1.0)``. ``vm_limit`` keeps a range query under the
     VictoriaMetrics point cap.
     """
-    vm_limit = duration / max_points
+    # VictoriaMetrics returns (end - start) / step + 1 points and keeps the step to the millisecond.
+    vm_limit = math.ceil(duration * 1000 / (max_points - 1)) / 1000
     if sampling_interval is not None:
         return max(sampling_interval, vm_limit)
     return max(vm_limit, 1.0)
@@ -63,53 +65,35 @@ def auto_step(duration: float, sampling_interval: float | None, backend: str = "
     return compute_step(duration, sampling_interval)
 
 
-def build_jobs_summary(rmsjob_results: list[dict]) -> list[dict]:
-    """Roll up ``rmsjob_info`` range-query results into per-job summary dicts.
+def build_jobs_summary(samples: list[tuple[dict, float]]) -> list[dict]:
+    """Roll up ``rmsjob_info`` sample times into per-job summary dicts.
 
-    Each entry carries the job id, observed time range, approximate duration,
-    node count, user, and partition. Returned sorted by job id.
+    ``samples`` are ``(labels, epoch seconds)`` pairs, including each series'
+    first and last sample. Each entry carries the job id, its first and last
+    sample, duration, node count, user, and partition. Returned sorted by job id.
     """
     jobs_data: dict = {}
-    for r in rmsjob_results:
-        m = r.get("metric", {})
+    for m, ts in samples:
         jobid = m.get("jobid", "unknown")
-        vals = r.get("values", [])
-        if not vals:
-            continue
         if jobid not in jobs_data:
-            jobs_data[jobid] = {
-                "user": m.get("user", ""),
-                "partition": m.get("partition", ""),
-                "nodes_label": m.get("nodes", ""),
-                "hosts": set(),
-                "min_ts": float("inf"),
-                "max_ts": float("-inf"),
-            }
-        host = m.get("instance", "unknown")
-        jobs_data[jobid]["hosts"].add(host)
-
-        ts_first = vals[0][0]
-        ts_last = vals[-1][0]
-        if ts_first < jobs_data[jobid]["min_ts"]:
-            jobs_data[jobid]["min_ts"] = ts_first
-        if ts_last > jobs_data[jobid]["max_ts"]:
-            jobs_data[jobid]["max_ts"] = ts_last
+            jobs_data[jobid] = {"labels": m, "hosts": set(), "times": []}
+        jobs_data[jobid]["hosts"].add(m.get("instance", "unknown"))
+        jobs_data[jobid]["times"].append(ts)
 
     jobs = []
     for jobid in sorted(jobs_data):
         jd = jobs_data[jobid]
-        start_dt = datetime.fromtimestamp(jd["min_ts"], tz=timezone.utc)
-        end_dt = datetime.fromtimestamp(jd["max_ts"], tz=timezone.utc)
-        duration_h = (jd["max_ts"] - jd["min_ts"]) / 3600
+        first, last = min(jd["times"]), max(jd["times"])
         jobs.append(
             {
                 "jobid": jobid,
-                "start_time": start_dt.isoformat(),
-                "end_time": end_dt.isoformat(),
-                "approximate_duration_hours": round(duration_h, 1),
+                "start_time": datetime.fromtimestamp(first, tz=timezone.utc).isoformat(),
+                "end_time": datetime.fromtimestamp(last, tz=timezone.utc).isoformat(),
+                "duration_seconds": round(last - first, 3),
+                "approximate_duration_hours": round((last - first) / 3600, 1),
                 "num_nodes": len(jd["hosts"]),
-                "user": jd["user"],
-                "partition": jd["partition"],
+                "user": jd["labels"].get("user", ""),
+                "partition": jd["labels"].get("partition", ""),
             }
         )
     return jobs

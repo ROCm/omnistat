@@ -60,29 +60,33 @@ class Info(Module):
         }
 
     def _annotations(self) -> list[str]:
-        results = self._try_query("rmsjob_annotations", self.ds.coarse_step())
-        seen: set[str] = set()
-        out: list[str] = []
-        for r in results:
-            m = r.get("metric", {})
+        """Markers in the order they began, then by text: a marker's series exists while it is active."""
+        began: dict[str, float] = {}
+        for m, t in self._try(self.ds.series_rollups, "rmsjob_annotations", "tfirst_over_time"):
             text = m.get("marker") or m.get("annotation") or ""
-            if text and text not in seen:
-                seen.add(text)
-                out.append(text)
-        return out
+            if text:
+                began[text] = min(began.get(text, t), t)
+        return sorted(began, key=lambda text: (began[text], text))
 
     def _fom(self) -> list[dict] | None:
-        results = self._try_query("omnistat_fom", self.ds.coarse_step())
-        entries: list[dict] = []
-        for m, values in self._iter_series(results):
-            entries.append(
-                {
-                    "name": m.get("name", "unknown"),
-                    "instance": m.get("instance", "unknown"),
-                    "min": round(min(values), 4),
-                    "max": round(max(values), 4),
-                    "last": round(values[-1], 4),
-                    "num_points": len(values),
-                }
-            )
+        """Figure-of-merit statistics over every posted point, by name and instance.
+
+        The collector's final dump can stamp points after the job's last sample.
+        """
+        stats: dict[tuple, dict] = {}
+        for k in ("count", "min", "max", "last"):
+            for m, v in self._try(self.ds.series_rollups, "omnistat_fom", f"{k}_over_time", end_pad=self.ds.end_tail()):
+                stats.setdefault((m.get("name", "unknown"), m.get("instance", "unknown")), {})[k] = v
+            if not stats:
+                return None  # no FOM in the window: skip the other queries
+        entries = [
+            {
+                "name": name,
+                "instance": instance,
+                **{k: round(v[k], 4) for k in ("min", "max", "last")},
+                "num_points": int(v["count"]),
+            }
+            for (name, instance), v in sorted(stats.items())
+            if len(v) == 4  # a series seen by every query
+        ]
         return entries or None

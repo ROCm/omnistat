@@ -41,3 +41,5 @@ jobs:
         run: pytest -v test/test_tsdb_query.py
       - name: Run kernel tracing tests
         run: pytest -v test/test_tsdb_kernel_trace.py
+      - name: Run inspect tests
+        run: pytest -v test/test_tsdb_inspect.py

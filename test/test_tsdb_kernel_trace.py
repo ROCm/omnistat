@@ -33,6 +33,8 @@ from flask import Flask
 
 from .generate_kernels import KernelGenerator
 from omnistat.collector_trace_kernel import KernelTrace
+from omnistat.inspect.backend.tsdb import TsdbDataSource
+from omnistat.inspect.job.stats import Stats
 from omnistat.standalone import push_to_victoria_metrics
 from omnistat.utils import readConfig
 
@@ -229,11 +231,17 @@ class TestKernelTrace:
         run_kernel_trace_pipeline(trace)
 
         labels = trace.query_labels(0, "kernel_a")
-        for i in range(trace.num_intervals):
+        # Start at -1: the edge before the first bin, where a series that
+        # counts in bin 0 opens at zero.
+        for i in range(-1, trace.num_intervals):
             timestamp = trace.bin_timestamp_ms(i)
-            if i < expected_bin:
+            if i < expected_bin - 1:
                 assert query_at(METRIC_COUNT, labels, timestamp) is None
                 assert query_at(METRIC_DURATION, labels, timestamp) is None
+            elif i == expected_bin - 1:
+                # The series opens at zero one interval before its first count.
+                assert query_at(METRIC_COUNT, labels, timestamp) == 0
+                assert query_at(METRIC_DURATION, labels, timestamp) == 0
             else:
                 # Cumulative counters: value persists at and after expected_bin
                 assert query_at(METRIC_COUNT, labels, timestamp) == 1
@@ -288,3 +296,31 @@ class TestKernelTrace:
 
         assert cumulative_count > 0
         assert cumulative_duration > 0
+
+    def test_inspect_totals(self):
+        """omnistat-inspect's kernel totals for the job equal the dispatches traced in it."""
+        trace = KernelGenerator(duration_s=30, interval_s=1.0)
+        trace.add_periodic_kernel(0, "kernel_a", 1_000_000, 100_000_000)
+        trace.add_periodic_kernel(1, "kernel_a", 3_000_000, 250_000_000)
+        trace.add_dispatch(1, "kernel_b", 5_500_000_000, 2_000_000)
+
+        run_kernel_trace_pipeline(trace)
+        # The job record at every bin edge but the last: the last bin comes with the exporter's final flush.
+        jobid = str(trace.job_id)
+        record = f'rmsjob_info{{{trace.label_defaults},jobid="{jobid}",jobstep="-1"}} 1'
+        lines = [f"{record} {trace.bin_timestamp_ms(i)}" for i in range(-1, trace.num_intervals - 1)]
+        response = requests.post(URL + "/api/v1/import/prometheus", data="\n".join(lines) + "\n")
+        assert response.status_code == 204, response.text
+        requests.post(URL + "/internal/force_flush")
+
+        expected = {}
+        for _, _, records in trace.generate_batches():
+            for _gpu_id, name, start_ns, end_ns in records:
+                count, duration = expected.get(name, (0, 0))
+                expected[name] = (count + 1, duration + end_ns - start_ns)
+
+        ds = TsdbDataSource(URL)
+        assert ds.discover_job(jobid)
+        kernels = Stats(ds)._kernels()
+        assert {r["kernel"]: (r["dispatches"], r["total_duration_ns"]) for r in kernels["top"]} == expected
+        assert kernels["late_records"] == 0

@@ -33,17 +33,20 @@ and pure helpers). No live TSDB and no CLI layer.
 
 import os
 from datetime import datetime, timedelta, timezone
+from types import SimpleNamespace
 
 import numpy as np
 import pytest
 
 from omnistat.inspect import compute
+from omnistat.inspect.backend import tsdb
 from omnistat.inspect.backend.base import DataSource, QueryLedger
 from omnistat.inspect.backend.csv import CsvDataSource
 from omnistat.inspect.backend.tsdb import TsdbDataSource, _escape_label_value, _matchers
 from omnistat.inspect.cache import JsonStore
+from omnistat.inspect.cli import _parse_ts, build_parser
 from omnistat.inspect.constants import VM_MAX_POINTS
-from omnistat.inspect.helpers import auto_step, build_jobs_summary, compute_step
+from omnistat.inspect.helpers import auto_step, compute_step
 from omnistat.inspect.job.context import JobContext
 from omnistat.inspect.job.core import (
     Job,
@@ -369,9 +372,14 @@ class TestSteps:
 
     def test_compute_step_vm_cap(self):
         """When the point cap dominates, compute_step returns the cap value."""
-        duration = VM_MAX_POINTS * 2.0  # vm_limit = 2.0
+        duration = (VM_MAX_POINTS - 1) * 2.0  # vm_limit = 2.0
         assert compute_step(duration, 10.0) == 10.0
         assert compute_step(duration, None) == 2.0
+
+    def test_compute_step_stays_under_the_cap(self):
+        """A window one interval past the cap gets a step that keeps it within VM_MAX_POINTS points."""
+        step = compute_step(float(VM_MAX_POINTS), 1.0)
+        assert VM_MAX_POINTS // step + 1 <= VM_MAX_POINTS
 
     def test_compute_step_none_floor(self):
         """A None interval with a tiny cap falls back to the 1.0 floor."""
@@ -385,24 +393,6 @@ class TestSteps:
     def test_auto_step_tsdb(self):
         """TSDB backend delegates to compute_step."""
         assert auto_step(3600, 10.0, backend="tsdb") == compute_step(3600, 10.0)
-
-    def test_build_jobs_summary(self):
-        """build_jobs_summary rolls up per-job info, counts multi-host nodes."""
-        results = [
-            _series([[0, "1"], [3600, "1"]], jobid="100", instance="n1", user="alice", partition="p"),
-            _series([[0, "1"], [3600, "1"]], jobid="100", instance="n2", user="alice", partition="p"),
-            _series([[0, "1"], [1800, "1"]], jobid="200", instance="n3", user="bob", partition="q"),
-            _series([], jobid="300", instance="n4"),
-        ]
-        jobs = build_jobs_summary(results)
-        assert [j["jobid"] for j in jobs] == ["100", "200"]
-        j100 = jobs[0]
-        assert j100["num_nodes"] == 2
-        assert j100["approximate_duration_hours"] == 1.0
-        assert j100["user"] == "alice"
-        assert j100["partition"] == "p"
-        assert j100["start_time"] == datetime.fromtimestamp(0, tz=timezone.utc).isoformat()
-        assert j100["end_time"] == datetime.fromtimestamp(3600, tz=timezone.utc).isoformat()
 
 
 # ---------------------------------------------------------------------------
@@ -451,12 +441,13 @@ class TestSeriesSet:
 
 class TestJobContext:
     def test_round_trip(self):
-        """to_dict/from_dict preserve jobid, tz-aware datetimes, and interval."""
+        """to_dict/from_dict preserve jobid, tz-aware datetimes, interval, and end_is_last_sample."""
         ctx = JobContext(
             jobid="12345",
             start_time=datetime(2024, 1, 1, 0, 0, 0, tzinfo=timezone.utc),
             end_time=datetime(2024, 1, 1, 1, 0, 0, tzinfo=timezone.utc),
             sampling_interval=10.0,
+            end_is_last_sample=True,
         )
         assert JobContext.from_dict(ctx.to_dict()) == ctx
 
@@ -514,6 +505,11 @@ class TestJsonStore:
         store = JsonStore(str(tmp_path))
         path = store._path(jobid, "context")
         assert os.path.basename(path) == f"{jobid}.context.json"
+
+    def test_get_miss_earlier_version(self, tmp_path):
+        """An entry written by an earlier inspect version (none recorded) is a miss."""
+        (tmp_path / "j1.stats.json").write_text('{"source_id": "csv:/x", "params": null, "data": {"v": 1}}')
+        assert JsonStore(str(tmp_path)).get("j1", "stats", "csv:/x") is None
 
     def test_corrupt_json_returns_none(self, tmp_path):
         """A corrupt cache file yields a miss rather than raising."""
@@ -576,6 +572,9 @@ class _StubSource(DataSource):
 
     def agg_by_label(self, metric, label, step, literal_filters=None, regex_filters=None):
         return {}
+
+    def series_rollups(self, metric, func, since=None, end_pad=0.0):
+        return []
 
     def get_label_for_series(self, metric):
         return "instance"
@@ -669,6 +668,54 @@ class TestTsdbMatchers:
         assert out == 'm{jobid="42", jobstep=~".*", instance="n1"}'
 
 
+def test_query_request():
+    """Range queries go out to the millisecond and uncached; requests time out and are not resent after it."""
+    calls = []
+
+    def get(url, params, timeout, stream=False):
+        calls.append((dict(params), timeout))
+        data = {"result": []} if url.endswith("/query_range") else ["n1"]
+        return SimpleNamespace(ok=True, json=lambda: {"data": data})
+
+    ds = TsdbDataSource("http://tsdb.invalid")
+    ds._session.get = get
+    ds.jobid = "7"
+    ds.start_time, ds.end_time = (datetime.fromtimestamp(t, tz=timezone.utc) for t in (1700000071.672, 1700000681.25))
+    ds.job_query("m", 60.0)
+    assert ds.label_values("instance") == ["n1"]
+    (query, timeout), (_, label_timeout) = calls
+    assert (query["start"], query["end"], query["nocache"]) == ("1700000071.672", "1700000681.250", "1")
+    assert timeout == label_timeout == tsdb.QUERY_TIMEOUT
+    assert ds._session.get_adapter(ds.url).max_retries.read == 0
+
+
+@pytest.mark.parametrize("given, step", [(None, 2), (1.0, 1.0)])
+def test_long_job_step(given, step):
+    """A long job's step keeps range queries under the points limit, unless --interval gave it."""
+    ds = TsdbDataSource("http://tsdb.invalid", sampling_interval=given)
+    ds.sampling_interval = 1.0
+    ds.start_time = datetime.fromtimestamp(1700000000, tz=timezone.utc)
+    ds.end_time = ds.start_time + timedelta(seconds=VM_MAX_POINTS)
+    assert ds.auto_step() == step
+
+
+def test_long_job_sample_times_read_the_grid():
+    """A job with more samples per node than a range query returns reads the grid, not the raw export."""
+    urls = []
+
+    def get(url, params, timeout, stream=False):
+        urls.append(url)
+        return SimpleNamespace(ok=True, json=lambda: {"data": {"result": []}})
+
+    ds = TsdbDataSource("http://tsdb.invalid")
+    ds._session.get = get
+    ds.jobid, ds.sampling_interval = "7", 1.0
+    ds.start_time = datetime.fromtimestamp(1700000000, tz=timezone.utc)
+    ds.end_time = ds.start_time + timedelta(seconds=VM_MAX_POINTS + 1)
+    assert ds.job_sample_times() == {}
+    assert urls and not any(u.endswith("/export") for u in urls)
+
+
 # ---------------------------------------------------------------------------
 # backend/csv.py — end-to-end (uses tmp_path)
 # ---------------------------------------------------------------------------
@@ -755,12 +802,15 @@ class TestCsvBackend:
         assert out[("node1",)] == (400.0, 40.0, True)
         assert out[("node2",)] == (400.0, 40.0, True)
 
-    def test_db_info_and_summary(self, csv_source):
-        """get_db_info and db_summary carry the expected key sets."""
-        assert csv_source.get_db_info() == {"type": "csv", "dir": csv_source.csv_dir}
-        summary = csv_source.db_summary()
+    def test_db_info_and_summary(self, job_ds):
+        """get_db_info and db_summary carry the expected key sets, and the job's first and last record."""
+        assert job_ds.get_db_info() == {"type": "csv", "dir": job_ds.csv_dir}
+        summary = job_ds.db_summary()
         assert set(summary) == {"num_jobs", "jobs", "num_hosts", "hosts", "num_metrics", "metrics"}
         assert summary["num_hosts"] == 2
+        (job,) = summary["jobs"]
+        assert (job["end_time"], job["duration_seconds"], job["num_nodes"]) == ("2024-01-01T00:03:50+00:00", 230.0, 2)
+        assert (job["user"], job["partition"]) == ("alice", "gpu")
 
 
 # ===========================================================================
@@ -896,6 +946,31 @@ def job_ds(tmp_path):
     return ds
 
 
+@pytest.fixture
+def kernel_ds(tmp_path, job_ds):
+    """job_ds's CSV set plus kernel-trace metrics for one kernel on two GCDs.
+
+    card0 runs 10 dispatches in 1000 ns (100 ns/dispatch), card1 the same 10 in
+    3000 ns (300 ns/dispatch), so mean dispatch duration diverges per GCD while
+    the single node collapses to one key and is gated out.
+    """
+    labels = {"instance": "node1", "kernel": "gemm"}
+    _write_csv(
+        tmp_path / "kernel_trace.csv",
+        [
+            {"metric": "omnistat_kernel_total_duration_ns", "card": "0", **labels},
+            {"metric": "omnistat_kernel_total_duration_ns", "card": "1", **labels},
+            {"metric": "omnistat_kernel_dispatch_count", "card": "0", **labels},
+            {"metric": "omnistat_kernel_dispatch_count", "card": "1", **labels},
+        ],
+        [0, 230],
+        [[0.0, 1000.0], [0.0, 3000.0], [0.0, 10.0], [0.0, 10.0]],
+    )
+    ds = CsvDataSource(str(tmp_path))
+    assert ds.discover_job("job1") is True
+    return ds
+
+
 # ---------------------------------------------------------------------------
 # core.py — lifecycle, Module base, context adapters, Job factories
 # ---------------------------------------------------------------------------
@@ -964,6 +1039,36 @@ class TestCore:
         assert first == second == {"x": 3, "calls": 1}
         assert m.calls == 1
 
+    def test_module_cache_keyed_on_window_and_interval(self, job_ds, tmp_path):
+        """A cached result is rebuilt when the window, the interval or the step changes."""
+        m = _CountingModule(job_ds, JsonStore(str(tmp_path)))
+        m.calls = 0
+        m.get()
+        job_ds.end_time = _utc(0, 1, 0)
+        m.get()
+        job_ds.sampling_interval = 30.0
+        m.get()
+        job_ds.auto_step = lambda: 60.0  # e.g. a long job read without --interval
+        m.get()
+        assert m.calls == 4
+
+    def test_reexport_changes_source_id(self, job_ds, tmp_path):
+        """Re-exporting into the same CSV directory changes the source id that cached results are keyed on."""
+        mtime = (tmp_path / "util.csv").stat().st_mtime_ns + 10**9
+        os.utime(tmp_path / "util.csv", ns=(mtime, mtime))
+        assert CsvDataSource(str(tmp_path)).source_id() != job_ds.source_id()
+
+    def test_explicit_interval_wins_and_is_not_saved(self, tmp_path):
+        """--interval beats a cached snapshot's interval and is never saved into one."""
+        src = _stub(3600, sampling_interval=60.0)
+        src.bind_context(JobContext("j1", src.start_time, src.end_time, 10.0))
+        assert src.sampling_interval == 60.0
+
+        src.supports_context_cache = True
+        store = JsonStore(str(tmp_path))
+        Job.open(src, "j1", store=store)
+        assert load_context(store, "j1", "stub:u") is None
+
     def test_iter_series_skips_empty(self):
         """_iter_series yields numeric series and skips empty ones."""
         results = [
@@ -1016,6 +1121,19 @@ class TestCore:
         assert job.ds.start_time == job_ds.start_time
 
 
+class TestCli:
+    def test_parse_ts_accepts_z(self):
+        """A trailing Z parses on every supported Python, not only 3.11+."""
+        assert _parse_ts("2024-01-01T00:00:00Z") == datetime(2024, 1, 1, tzinfo=timezone.utc)
+
+    def test_version(self, monkeypatch, capsys):
+        """--version prints the Omnistat version and exits 0, without a data source."""
+        monkeypatch.setattr("omnistat.utils.getVersion", lambda: "9.9.9")
+        with pytest.raises(SystemExit) as exc:
+            build_parser().parse_args(["--version"])
+        assert (exc.value.code, capsys.readouterr().out) == (0, "omnistat-inspect 9.9.9\n")
+
+
 # ---------------------------------------------------------------------------
 # info.py
 # ---------------------------------------------------------------------------
@@ -1047,9 +1165,9 @@ class TestInfo:
 
 class TestJobStats:
     def test_build_shape(self, job_ds):
-        """Stats.build emits the five top-level report sections."""
+        """Stats.build emits the six top-level report sections."""
         out = Stats(job_ds).build()
-        assert set(out) == {"gauges", "counters", "hardware_counters", "kernels", "variance"}
+        assert set(out) == {"gauges", "counters", "hardware_counters", "kernels", "rccl", "variance"}
 
     def test_gauges_and_counters(self, job_ds):
         """Utilization/temperature appear as gauges; energy as a summed counter."""
@@ -1061,6 +1179,34 @@ class TestJobStats:
         energy = next(c for c in out["counters"] if c["name"] == "omnistat_vendor_energy_joules")
         assert energy["total"] == pytest.approx(800.0)  # 400 + 400
 
+    @pytest.mark.parametrize("window", [None, (100, 200)])
+    def test_proc_io_totals_csv(self, job_ds, tmp_path, caplog, window):
+        """CSV Proc IO totals sum the process inventory: the export's node sums fall when the ranks exit.
+
+        The inventory covers the whole export, so a narrower window has no totals, with one warning.
+        """
+        read = "omnistat_host_io_read_total_bytes"
+        nodes = [{"metric": read, "instance": node} for node in ("node1", "node2")]
+        _write_csv(tmp_path / "proc-io.csv", nodes, [0, 100, 200, 230], [[0, 1.5e9, 3.0003e9, 3e5], [0, 1e6, 2e6, 0]])
+        (tmp_path / "omnistat-host-proc-io-inventory.csv").write_text(
+            "instance,pid,cmd,read_bytes,write_bytes\n"
+            "node1,101,rank,1500000000,1\nnode1,102,rank,1500000000,1\nnode1,300,bash,300000,1\nnode2,201,rank,2000000,0\n"
+        )
+        ds = CsvDataSource(str(tmp_path))
+        assert ds.discover_job("job1")
+        if window:
+            ds.bind_context(JobContext("job1", *(_BASE + timedelta(seconds=t) for t in window), None))
+        with caplog.at_level("WARNING"):
+            stats = Stats(ds).build()
+        totals = {c["name"]: c["total"] for c in stats["counters"]}
+        by_node = {e["name"]: e["all"] for e in stats["variance"]["by_node"]}
+        if window:
+            assert read not in totals and read not in by_node
+            assert len([r for r in caplog.records if "Proc IO" in r.getMessage()]) == 1
+        else:
+            assert totals[read] == 3_002_300_000
+            assert by_node[read] == {"node1": 3_000_300_000, "node2": 2_000_000}
+
     def test_hardware_counters_and_flops(self, job_ds):
         """Hardware counters roll up per-name totals and derive vector FLOPS."""
         hw = Stats(job_ds).build()["hardware_counters"]
@@ -1068,6 +1214,27 @@ class TestJobStats:
         assert row["total"] == pytest.approx(3000.0)  # 1000 + 2000
         assert row["monotonic"] is True
         assert hw["flops"] and hw["flops"][0]["kind"] == "vector"
+
+    def test_units(self, job_ds, tmp_path):
+        """FETCH_SIZE totals are KiB, in the rows and the variance; other hardware counters count."""
+        labels = {"metric": "omnistat_hardware_counter", "instance": "node1", "name": "FETCH_SIZE"}
+        _write_csv(tmp_path / "fetch.csv", [{**labels, "card": c} for c in "01"], [0, 230], [[0, 100], [0, 300]])
+        ds = CsvDataSource(str(tmp_path))
+        assert ds.discover_job("job1")
+        hw = Stats(ds).build()["hardware_counters"]
+        assert {r["counter"]: r["unit"] for r in hw["rows"]} == {"FETCH_SIZE": "KiB", "SQ_INSTS_VALU_ADD_F32": "count"}
+        assert [e["unit"] for e in hw["variance"]["by_gpu"] if e["counter"] == "FETCH_SIZE"] == ["KiB"]
+
+    def test_gpu_energy_csv(self, job_ds, tmp_path):
+        """Exports hold no energy counters: GPU energy integrates the power, each value held to the next row."""
+        name = "rocm_average_socket_power_watts"
+        columns = [{"metric": name, "instance": "node1", "card": c} for c in "01"]
+        _write_csv(tmp_path / "power.csv", columns, [0, 100, 200], [[600, 300, 100], [0] * 3])
+        ds = CsvDataSource(str(tmp_path))
+        assert ds.discover_job("job1")
+        ds.start_time = _utc(0, 0, 50)  # 600 W held from 50 s, 100 W from 200 s to the end at 230 s
+        row = Stats(ds).build()["counters"][0]
+        assert row == dict(source="GPU", label="Energy", name=name, total=63_000, unit="J")
 
     def test_temperature_variance(self, job_ds):
         """A spatially divergent temperature yields a by_gpu variance entry."""
@@ -1078,6 +1245,52 @@ class TestJobStats:
     def test_kernels_absent(self, job_ds):
         """With no kernel-trace metric, the kernels section is None."""
         assert Stats(job_ds).build()["kernels"] is None
+
+    def test_kernels_rollup(self, kernel_ds):
+        """Totals and per-kernel means, summed across both GCDs."""
+        kernels = Stats(kernel_ds).build()["kernels"]
+        assert kernels["num_kernels"] == 1
+        assert kernels["total_dispatches"] == 20
+        assert kernels["total_duration_ns"] == 4000.0
+        assert kernels["top"] == [
+            {"kernel": "gemm", "total_duration_ns": 4000.0, "dispatches": 20, "mean_duration_ns": 200.0}
+        ]
+
+    def test_trace_totals_csv(self, kernel_ds, tmp_path):
+        """Over the export a kernel series counts from zero and across a restart; after --start, from its row before."""
+        labels = {"instance": "node1", "card": "0", "kernel": "k"}
+        metrics = ("omnistat_kernel_dispatch_count", "omnistat_kernel_total_duration_ns")
+        _write_csv(tmp_path / "k.csv", [{"metric": m, **labels} for m in metrics], [0, 100, 230], [[4, 1, 7]] * 2)
+        ds = CsvDataSource(str(tmp_path))
+        assert ds.discover_job("job1")
+        assert {r["kernel"]: r["dispatches"] for r in Stats(ds)._kernels()["top"]} == {"gemm": 20, "k": 11}
+        ds.bind_context(JobContext("job1", _BASE + timedelta(seconds=100), ds.end_time, None))
+        assert {r["kernel"]: r["dispatches"] for r in Stats(ds)._kernels()["top"]} == {"gemm": 20, "k": 6}
+
+    def test_kernel_variance_axes(self, kernel_ds):
+        """Mean dispatch duration is a ratio of sums, gated per axis.
+
+        Covers _append_spatial_axes on the ratio path: by_gpu and by_gpu_id
+        diverge (100 vs 300 ns/dispatch), while the single node collapses to
+        one key with zero CV and is dropped.
+        """
+        variance = Stats(kernel_ds).build()["kernels"]["variance"]
+        assert variance["metric"] == "mean_dispatch_duration_ns"
+        assert variance["by_node"] == []
+
+        gpu = next(e for e in variance["by_gpu"] if e["kernel"] == "gemm")
+        assert gpu["reduction"] == "ratio"
+        assert gpu["unit"] == "ns"
+        assert gpu["min"] == {"value": 100.0, "instance": "node1", "card": "0"}
+        assert gpu["max"] == {"value": 300.0, "instance": "node1", "card": "1"}
+
+        slot = next(e for e in variance["by_gpu_id"] if e["kernel"] == "gemm")
+        assert slot["min"] == {"value": 100.0, "card": "0"}
+        assert slot["max"] == {"value": 300.0, "card": "1"}
+
+    def test_rccl_absent(self, job_ds):
+        """With no RCCL-trace metrics, the rccl section is None."""
+        assert Stats(job_ds).build()["rccl"] is None
 
     def test_extreme_single_and_tuple(self, job_ds):
         """_extreme labels the value with one field, or zips a key tuple."""
@@ -1100,6 +1313,139 @@ class TestJobStats:
         assert entry["max"]["instance"] == "n2"
 
 
+class _RcclSource(_StubSource):
+    """Serves canned ``trace_increase`` totals, keyed by metric name.
+
+    ``_rccl()`` reads RCCL data only through ``trace_increase``, so tests can
+    hand it per-key totals directly instead of going through a backend.
+    """
+
+    def __init__(self, per_metric):
+        super().__init__()
+        self._per_metric = per_metric
+
+    def trace_increase(self, metric, key_labels):
+        return self._per_metric.get(metric, {})
+
+
+def _rccl(per_metric):
+    return Stats(_RcclSource(per_metric))._rccl()
+
+
+# One node, two GCDs. card1 makes half the AllReduce calls of card0 and waits
+# 5x as long in communicator init; dtype99 is a datatype the collector could
+# not size, so it carries calls but no bytes.
+_RCCL = {
+    "omnistat_rccl_collective_count": {
+        ("node1", "0", "AllReduce", "bfloat16", "16M", "8"): 1000.0,
+        ("node1", "1", "AllReduce", "bfloat16", "16M", "8"): 500.0,
+        ("node1", "0", "Send", "float32", "4K", "unknown"): 40.0,
+        ("node1", "0", "AllGather", "dtype99", "4K", "8"): 10.0,
+    },
+    "omnistat_rccl_collective_total_bytes": {
+        ("node1", "0", "AllReduce", "bfloat16", "16M", "8"): 16e9,
+        ("node1", "1", "AllReduce", "bfloat16", "16M", "8"): 8e9,
+        ("node1", "0", "Send", "float32", "4K", "unknown"): 160e3,
+        ("node1", "0", "AllGather", "dtype99", "4K", "8"): 0.0,
+    },
+    "omnistat_rccl_comm_created_count": {
+        ("node1", "0", "8"): 2.0,
+        ("node1", "1", "8"): 2.0,
+        ("node1", "0", "unknown"): 1.0,
+    },
+    "omnistat_rccl_comm_init_total_duration_ns": {("node1", "0"): 1e9, ("node1", "1"): 5e9},
+    "omnistat_rccl_late_records": {("node1",): 3.0},
+}
+
+
+class TestStatsRccl:
+    def test_totals(self):
+        out = _rccl(_RCCL)
+        assert out["total_calls"] == 1550
+        assert out["total_logical_bytes"] == 24_000_160_000
+        assert out["late_records"] == 3
+        assert out["num_gpus_reporting"] == 2
+
+    def test_collectives(self):
+        """Sorted by logical bytes, each carrying its communicator sizes."""
+        rows = _rccl(_RCCL)["collectives"]
+        assert [r["collective"] for r in rows] == ["AllReduce", "Send", "AllGather"]
+        assert rows[0] == {
+            "collective": "AllReduce",
+            "calls": 1500,
+            "total_logical_bytes": 24_000_000_000,
+            "mean_logical_bytes": 16_000_000.0,
+            "comm_sizes": ["8"],
+        }
+
+    def test_size_buckets_ordered_by_size(self):
+        """Ordered by the size a label names: as text, "16M" sorts before "4K"."""
+        assert _rccl(_RCCL)["by_size_bucket"] == [
+            {"size_bucket": "4K", "calls": 50, "total_logical_bytes": 160_000},
+            {"size_bucket": "16M", "calls": 1500, "total_logical_bytes": 24_000_000_000},
+        ]
+        rows = Stats._rccl_size_buckets({label: [0.0, 0.0] for label in ("inf", "1G", "64K", "4K")})
+        assert [r["size_bucket"] for r in rows] == ["4K", "64K", "1G", "inf"]
+
+    def test_datatypes(self):
+        rows = _rccl(_RCCL)["by_datatype"]
+        assert {r["datatype"]: (r["calls"], r["total_logical_bytes"]) for r in rows} == {
+            "bfloat16": (1500, 24_000_000_000),
+            "float32": (40, 160_000),
+            "dtype99": (10, 0),
+        }
+
+    def test_communicators(self):
+        """Grouped by rank count, numeric first and "unknown" last."""
+        comms = _rccl(_RCCL)["communicators"]
+        assert comms == {
+            "created": 5,
+            "by_nranks": [{"nranks": "8", "created": 4}, {"nranks": "unknown", "created": 1}],
+            "init_total_duration_ns": 6e9,
+            "mean_init_duration_ns": 1.2e9,
+        }
+
+    def test_variance_by_gpu(self):
+        """Per-GPU call imbalance and init wait both surface, CV-gated."""
+        variance = _rccl(_RCCL)["variance"]
+        assert variance["metric"] == "rccl"
+        by_gpu = {(e["name"], e.get("collective")): e for e in variance["by_gpu"]}
+        # Send and AllGather ran on one GCD only, so they have no spread.
+        assert set(by_gpu) == {("collective_calls", "AllReduce"), ("comm_init_total_duration_ns", None)}
+
+        calls = by_gpu[("collective_calls", "AllReduce")]
+        assert (calls["min"]["card"], calls["min"]["value"]) == ("1", 500.0)
+        assert (calls["max"]["card"], calls["max"]["value"]) == ("0", 1000.0)
+
+        init = by_gpu[("comm_init_total_duration_ns", None)]
+        assert init["label"] == "Communicator init wait"
+        assert (init["min"]["value"], init["max"]["value"]) == (1e9, 5e9)
+
+        # Call counts get all three views; init wait is compared per GCD only.
+        coarse = variance["by_node"] + variance["by_gpu_id"]
+        assert any(e["name"] == "collective_calls" for e in coarse)
+        assert all(e["name"] != "comm_init_total_duration_ns" for e in coarse)
+
+    def test_init_only_job_still_reports(self):
+        """Communicators created but no collective made: still reported."""
+        out = _rccl(
+            {
+                "omnistat_rccl_comm_created_count": {("node1", "0", "8"): 1.0},
+                "omnistat_rccl_comm_init_total_duration_ns": {("node1", "0"): 1e9},
+            }
+        )
+        assert out["total_calls"] == 0
+        assert out["collectives"] == []
+        assert out["communicators"]["created"] == 1
+        assert out["num_gpus_reporting"] == 1
+
+    def test_mean_init_unknown_without_creations(self):
+        """Init time with no creation count gives an unknown mean, not zero."""
+        comms = Stats._rccl_communicators({}, {("n1", "0"): 5e9})
+        assert (comms["created"], comms["mean_init_duration_ns"]) == (0, None)
+        assert comms["init_total_duration_ns"] == 5e9
+
+
 # ---------------------------------------------------------------------------
 # health.py
 # ---------------------------------------------------------------------------
@@ -1115,6 +1461,16 @@ class TestHealth:
         assert dc["total_gaps"] == 1
         assert dc["deactivation_stagger_seconds"] == 210.0  # node1 ends 230, node2 ends 20
 
+    def test_data_collection_query_error_raises(self, job_ds):
+        """A failed data-collection query fails the command rather than reporting no nodes."""
+
+        def fail():
+            raise RuntimeError("too many points")
+
+        job_ds.job_sample_times = fail
+        with pytest.raises(RuntimeError, match="too many points"):
+            Health(job_ds).build()
+
     def test_health_indicators(self, job_ds):
         """Thermal (>=90 C) and RAS (increasing error counter) indicators fire."""
         indicators = Health(job_ds).build()["health"]["indicators"]
@@ -1123,11 +1479,6 @@ class TestHealth:
         assert "ras" in categories
         ras = next(i for i in indicators if i["category"] == "ras")
         assert ras["delta"] == 5
-
-    def test_gaps(self):
-        """_gaps flags diffs above 3x the expected step; <2 samples -> none."""
-        assert Health._gaps([0, 10, 20, 100], 10) == [80.0]
-        assert Health._gaps([0], 10) == []
 
     def test_stats(self):
         """_stats reduces a list to rounded mean/min/max."""

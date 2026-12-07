@@ -30,6 +30,7 @@ A grouped, extensible CLI::
                    job <JOBID> [--start TS --end TS] [--interval N] [--refresh]
                        {report, info, stats, health, iterations, query, timeseries} [opts]
     omnistat-inspect [--tsdb-url URL | --csv-dir DIR] db info
+    omnistat-inspect --version
 
 The ``job`` group resolves a :class:`~omnistat.inspect.job.core.Job` once (either by
 discovery, by cached snapshot, or directly from ``--start``/``--end``), then
@@ -91,6 +92,9 @@ def _fail(payload: dict, code: int = 2) -> None:
 
 def _parse_ts(value: str) -> datetime:
     """Parse an ISO-8601 timestamp; assume UTC when no tz is given."""
+    # datetime.fromisoformat() accepts a trailing "Z" only from Python 3.11.
+    if value[-1:] in ("Z", "z"):
+        value = value[:-1] + "+00:00"
     dt = datetime.fromisoformat(value)
     if dt.tzinfo is None:
         dt = dt.replace(tzinfo=timezone.utc)
@@ -102,11 +106,22 @@ def _parse_ts(value: str) -> datetime:
 # ---------------------------------------------------------------------------
 
 
+class _Version(argparse.Action):
+    """Print the Omnistat version and exit. Looked up only when asked: in a source tree, it runs git."""
+
+    def __call__(self, parser, namespace, values, option_string=None):
+        from omnistat import utils
+
+        print(f"{parser.prog} {utils.getVersion()}")
+        parser.exit()
+
+
 def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(
         prog="omnistat-inspect",
         description="Analyze Omnistat jobs: one-shot report card plus deep-dive analysis commands.",
     )
+    p.add_argument("--version", action=_Version, nargs=0, help="Print the Omnistat version and exit")
 
     src = p.add_mutually_exclusive_group(required=True)
     src.add_argument("--tsdb-url", help="VictoriaMetrics URL (e.g. http://localhost:8428)")
