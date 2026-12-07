@@ -8,7 +8,7 @@ Contents:
 5. [Tracing](#tracing)
 6. [Teardown and query](#teardown-and-query)
 
-After any fix, rerun on one node with a short `APP_LIMIT` and confirm that every item of the SKILL.md checklist (section 3) matches before rerunning the full pass.
+After any fix, repeat the run on one node, shortened through the application's own options (with an `APP_LIMIT` above its runtime), and confirm that every item of the SKILL.md checklist (section 3) matches before rerunning the full pass.
 
 ## Where everything is
 
@@ -112,7 +112,7 @@ else sed -i "/^\[omnistat.collectors.rms\]/a job_detection_file = /tmp/omni_rmsj
 | `exporter shutdown timing` shows a few milliseconds per host (a real shutdown takes about 1 s or more); fewer `Received shutdown request` lines than nodes | the exporter did not accept the shutdown request (HTTP 403) because `allowed_ips` does not list `0.0.0.0` exactly (add it when starting from `omnistat.default`); or the exporter had already stopped | `allowed_ips = 127.0.0.1, 0.0.0.0`; for a stopped exporter, `exporter.log` |
 | `[FAILED]` lines in `exporter.log` | a push to VictoriaMetrics failed | the first node's port 9090 reachable from all nodes; VictoriaMetrics still running |
 | `[ERROR]: no monitoring data found for job=<id>` (exit 1) | no `rmsjob_info` for the job: exporters never flushed (shutdown rejected, job killed before teardown), query before `--stopexporters` with no periodic push yet, `enable_rms` off, stale or foreign job-info file, or a different database on port 9090 | fix the cause; teardown order; per-user job-info file |
-| `ConnectionError` traceback from `omnistat-query` (also exit 1) | query after `--stopserver`, not on the first node, or sent through an HTTP proxy | teardown order; run in the batch script; `no_proxy` |
+| `ConnectionError` traceback from `omnistat-query` (also exit 1) | query after `--stopserver`, not on the first node, or sent through an HTTP proxy | teardown order; run on the job's first node, from the shell that ran `--start`; `no_proxy` |
 | `Unsupported query: short job duration`, no report, exit 0 | runtime shorter than 5 × the query `--interval` | pass the sampling interval to `--interval` |
 | `--output FILE` produced nothing | `--output` writes to a file that already exists | redirect stdout instead, as the template does |
 | Data ends before the application did | the job reached walltime before teardown; or an exporter stopped during the run | `APP_LIMIT` with a teardown margin; that host's lines in `exporter.log` (validate `periodic` profiles on one node first) |

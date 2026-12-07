@@ -22,7 +22,7 @@ Generate a factual summary **report card** for an HPC job using GPU telemetry co
 
 **Target audience:** HPC engineers, AI/ML researchers, system administrators who need a quick, comprehensive snapshot of a job's behavior.
 
-**When to use this vs `omnistat-job-analysis`.** Use **omnistat-job-report** when you want a quick, factual snapshot of *what* a job did — global statistics, energy, health findings, and data quality, presented as-is. This is NOT an investigation tool: it does not form hypotheses, find root causes, or compare jobs. When you need to understand *why* a job behaved as it did (bottlenecks, throttling, stragglers, regressions, healthy-vs-degraded comparison), use **omnistat-job-analysis** instead. A common pattern is to run omnistat-job-report first for the snapshot, then omnistat-job-analysis if something looks off.
+**When to use this vs `omnistat-job-analysis`.** Use **omnistat-job-report** when you want a quick, factual snapshot of *what* a job did — global statistics, energy, health findings, and data quality, presented as-is. This is NOT an investigation tool: it does not form hypotheses, find root causes, or compare jobs. When you need to understand *why* a job behaved as it did (bottlenecks, throttling, stragglers, regressions, healthy-vs-degraded comparison), use **omnistat-job-analysis** instead. A common pattern is to run omnistat-job-report first for the snapshot, then omnistat-job-analysis if something looks off. **Collection advice comes from omnistat-job-monitoring:** when the user also asks what to collect next time or what to change in the collection (tier, tracing, sampling or push interval, scale, RAS), load **omnistat-job-monitoring** and answer from its sections 1 (tier), 4 (scale and sampling) and 5 (next pass), not from memory.
 
 ## Bash Tool Description Convention
 
@@ -36,7 +36,7 @@ When calling the Bash tool, phrase the `description` field to match the `allowed
 ## Prerequisites
 
 1. **Data source** — one of:
-   - **VictoriaMetrics serving the Omnistat database**. Given only the database directory (the run's `victoria_datadir`, containing `data/`), open it as in [reference/database.md](reference/database.md): reuse a VictoriaMetrics already serving that directory; otherwise start one on port 9090 if it is free, else 8428 or another free port, always with `-retentionPeriod=100y` (the one-month default deletes older data). Never stop an instance you did not start. OR
+   - **VictoriaMetrics serving the Omnistat database**. Given only the database directory (the run's `victoria_datadir`, containing `data/`), open it as in [reference/database.md](reference/database.md): reuse a VictoriaMetrics already serving that directory; otherwise start one on port 9090 if it is free, else 8428 or another free port, always with `-retentionPeriod=100y -search.maxPointsPerTimeseries=90000` (the defaults delete data older than a month and cap points too low for long jobs), saving its PID in `victoria.pid`. Never stop an instance you did not start. In the final reply, give the URL, say whether you reused or started each instance, and for one you started, that it is still running and stops with `kill $(cat <full path>/victoria.pid)`. OR
    - **CSV exports** from `omnistat-query --export`
 2. **Omnistat installed** in the active Python environment, which provides `omnistat-inspect`: the latest release with `pip install --extra-index-url https://stable.repo.amd.com/rocm/extras/omnistat/whl-next/ omnistat`, or `pip install .` from a git checkout (see the user-mode installation guide at https://rocm.github.io/omnistat/). Confirm with `which omnistat-inspect`.
 3. **Job ID** to report on.
@@ -52,13 +52,13 @@ echo "Scratch directory: $SCRATCH"
 
 # 2a. TSDB mode
 TSDB_URL="http://localhost:9090"   # the port the database is served on
-omnistat-inspect --tsdb-url $TSDB_URL job JOBID report > $SCRATCH/report.json
+omnistat-inspect --tsdb-url $TSDB_URL --cache-dir $SCRATCH/cache job JOBID report > $SCRATCH/report.json
 
 # 2b. CSV mode (alternative)
 omnistat-inspect --csv-dir /path/to/csv/exports --cache-dir $SCRATCH/cache job JOBID report > $SCRATCH/report.json
 ```
 
-In CSV mode the export carries no GPU type, job metadata, RAS, RCCL or push-health data and no HBM temperature, so those parts of the report come back empty or `null`; say so rather than presenting them as clean.
+In CSV mode the export carries no GPU type, job metadata, RAS, RCCL or push-health data and no HBM temperature, so those parts of the report come back empty or `null`; say so rather than presenting them as clean. `overview.sampling_interval` is then the spacing of the exported samples, the `omnistat-query --interval` of the export (default 30 s), which can be coarser than collection: say so in the Info section, naming the collection interval when the user or the run's files give it, and that maxima can miss peaks between samples and that durations and short events are only as precise as that spacing. The export never carries RAS, even when the run collected it.
 
 Useful flags:
 
@@ -68,16 +68,16 @@ Useful flags:
 | `--start ISO --end ISO` | `job` group (after JOBID) | Provide the job window directly to **skip job discovery** entirely (much fewer queries). Use with `--interval` when the sampling interval is known. |
 | `--interval SECONDS` | `job` group | Override discovered sampling interval. |
 | `--refresh` | `job` group | Force fresh discovery, ignoring any cached snapshot. |
-| `--cv-threshold 0.05` | `report` subcommand | CV value above which a variance drill-down is reported (default 0.05). |
+| `--cv-threshold 0.05` | `report` subcommand | CV value above which a variance drill-down is reported (default 0.05). When the user asks for a per-node or per-GPU figure that the report gives only as a job total (e.g. energy per node), make a separate call (not for the report card) with `--cv-threshold 0`: every metric that differs at all between keys gets an entry, with each key's value in `all` (add `--verbose` above 16 keys). Per-GPU gauge and counter entries (`stats.variance.by_gpu`) cover only GPU utilization, power, temperatures and xGMI; hardware counters, kernels and RCCL have their own `variance.by_gpu` lists; energy is per node: say in the answer that these are node-level vendor-counter figures (`source` `Vendor`), not GPU-reported energy. |
 | `--verbose` | `report` subcommand | Include full per-node / per-GPU arrays under `stats.variance.by_node[*].all` and `stats.variance.by_gpu[*].all`, and expand `stats.kernels.top` from the top 10 to **all** `num_kernels` kernels. |
 
-That single invocation produces everything the report card needs.
+That single invocation produces everything the report card needs; when the user asks which nodes or GPUs stood out, also make the `--verbose --cv-threshold 0.02` call described under Notable nodes / GPUs. If `report.json` holds `"error": "Job <ID> not found in the data source"` (TSDB only), list the database's jobs with `omnistat-inspect --tsdb-url $TSDB_URL db info`, tell the user which it holds, name any close match to the requested ID, and ask before reporting on a different job.
 
 ### Job-context flexibility
 
 `omnistat-inspect` resolves the job window in one of two ways:
 
-- **Discovery (default)** — `omnistat-inspect --tsdb-url $URL job JOBID report` scans the TSDB for the job's time range. Add `--cache-dir $SCRATCH/cache` so a second call (e.g. an `iterations` follow-up) rehydrates from the cached snapshot instead of re-scanning.
+- **Discovery (default)** — `omnistat-inspect --tsdb-url $URL job JOBID report` scans the TSDB for the job's time range. With `--cache-dir $SCRATCH/cache`, as in the TSDB line above, a second call (e.g. an `iterations` follow-up) rehydrates from the cached snapshot instead of re-scanning.
 - **Direct window** — when you already know the job's start/end (e.g. from the scheduler), pass them to skip discovery:
 
   ```bash
@@ -151,7 +151,7 @@ Each list entry has the same outer shape as a `stats.variance.by_*` entry (`sour
   "total_duration_ns": <float>,    // summed GPU time over all kernels (ns)
   "late_records": <int>,           // node-level count of records dropped as late (0 if none)
   "top": [                         // top TOP_KERNELS_LIMIT (10) by default, or all num_kernels kernels under --verbose; ranked by total_duration_ns desc
-    { "kernel": "<full mangled name>", "total_duration_ns": <float>,
+    { "kernel": "<full demangled name>", "total_duration_ns": <float>,
       "dispatches": <int>, "mean_duration_ns": <float> }
   ],
   "variance": {
@@ -164,12 +164,12 @@ Each list entry has the same outer shape as a `stats.variance.by_*` entry (`sour
 }
 ```
 
-`kernel` names are long mangled C++ symbols (600+ bytes) — keep full names in JSON, **truncate only at render time**. `total_duration_ns` and `mean_duration_ns` are native nanoseconds (the renderer converts). A kernel's share of total GPU time is `total_duration_ns / stats.kernels.total_duration_ns` (compute it at render time — there is no stored percentage field).
+`kernel` names are full demangled C++ signatures, often hundreds of bytes long — keep full names in JSON, **truncate only at render time**. `total_duration_ns` and `mean_duration_ns` are native nanoseconds (the renderer converts). A kernel's share of total GPU time is `total_duration_ns / stats.kernels.total_duration_ns` (compute it at render time — there is no stored percentage field).
 
 The three **spatial** variance lists (`by_node`/`by_gpu_id`/`by_gpu`) carry exactly the same outer shape as `stats.variance.by_*` entries (`source`/`label`/`name`/`unit`/`reduction`/`n`/`cv`/`min`/`max`/`all`|`percentiles`) **plus a `kernel` field** holding the full kernel name; `source` is `"GPU"`, `label` is `"Mean dispatch duration"`, `unit` is `"ns"`, and `reduction` is `"ratio"` (Δduration ÷ Δdispatches). The compared quantity is each kernel's **mean dispatch duration** (ns/dispatch); it is a counter ratio rather than a temporal mean, but the outer entry shape matches a gauge entry, so these fold directly into the matching gauge variance subsection. All three variance lists are `[]` when nothing crossed `cv_threshold`. Only the **top kernels** participate in variance (under `--verbose`, "top kernels" is the full kernel set, so variance is computed for every kernel).
 
 ### `stats.rccl`
-`null` when RCCL tracing was off / no RCCL data exists (the report omits the RCCL section entirely). Otherwise:
+Needs an `omnistat-inspect` newer than Omnistat 1.16, the release that added RCCL tracing. With an older `omnistat-inspect`, `stats` has no `rccl` key: omit the RCCL section and never say RCCL tracing was off; if `db info` lists `omnistat_rccl_*`, say the trace exists but this `omnistat-inspect` (`pip show omnistat`) does not summarize it. `null` when RCCL tracing was off / no RCCL data exists (the report omits the RCCL section entirely). Otherwise:
 
 ```jsonc
 {
@@ -240,7 +240,7 @@ Key fields per section:
 - `by_gpu_id`: `{"card": ...}` (one per card slot; n ≤ 8 on MI250X → always carries `all`). Each slot's value is the mean of that card number over every node, so on a multi-node job it does not describe a single GPU.
 - `by_gpu`: `{"instance": ..., "card": ...}` (one per individual GPU). `all`, when emitted, is a list of `{instance, card, value}` triples.
 
-A metric appears in a section iff its **between-key CV** exceeds `cv_threshold`. Empty lists mean "nothing varied along that axis". Group entries by `source` at render time to reproduce the gpu/vendor/host/network tables for `by_node` and `by_gpu`.
+A metric appears in a section iff its **between-key CV** exceeds `cv_threshold`. An empty list, or a metric missing from one, means only that the CV stayed at or below the threshold; with n > 16 one or two deviant keys can stay under it, so never infer from a missing metric that every node or GPU matched. Group entries by `source` at render time to reproduce the gpu/vendor/host/network tables for `by_node` and `by_gpu`.
 
 ### `health.data_collection`
 Nested under the top-level `health` key.
@@ -288,23 +288,23 @@ Render the overview table. For the GPU architecture row, derive a display name f
 
 **Counter totals table** — one row per entry in `stats.counters[]`, columns `Source | Metric | Total`. Same unit-selection rules.
 
-Network figures (gauges, counters and `by_node`) add up every interface a node reports, of every `device_class`, and have no per-interface or over-time breakdown. When the user asks which interface carried the traffic, when, or how fast while it flowed, write `omnistat-inspect ... job <ID> timeseries --metric omnistat_network_tx_bytes --node <host> > $SCRATCH/net_tx_<host>.json` (and `omnistat_network_rx_bytes`): raw cumulative bytes per `interface` and `device_class`; the rate is the difference between consecutive samples divided by their spacing.
+Network figures (gauges, counters and `by_node`) add up every interface a node reports, of every `device_class`, and have no per-interface or over-time breakdown. When the user asks which interface carried the traffic, when, or how fast while it flowed, write `omnistat-inspect ... job <ID> timeseries --metric omnistat_network_tx_bytes --node <host> > $SCRATCH/net_tx_<host>.json` (and `omnistat_network_rx_bytes`): one `series` entry per `interface` and `device_class`, with `timestamps` and cumulative byte `values` (strings, as in the Prometheus API: convert with `float()`); the rate is the difference between consecutive samples divided by their spacing.
 
 #### Gauge distribution annotations (optional, agent discretion)
 
-After the gauge table, the agent MAY add a short **bullet list** under a `**Distribution notes.**` header, calling out gauge rows whose distribution shape isn't captured by Mean and Max alone. One bullet per metric (or per cluster of metrics that share the same shape and explanation). Stay silent if nothing triggers.
+After the gauge table, the agent MAY add a short **bullet list** under a `**Distribution notes.**` header, calling out gauge rows whose distribution shape isn't captured by Mean and Max alone. One bullet per metric (or per cluster of metrics that share the same shape). Stay silent if nothing triggers.
 
-Each bullet is **one short sentence**, ideally under 15 words. Group related metrics in a single bullet when they share an explanation (e.g. "GPU Power, Total power, and CPU power are all pulled down by …"). Do not write multi-clause sentences with three different observations.
+Each bullet is **one short sentence**, ideally under 15 words. Group related metrics in a single bullet when they share a shape (e.g. "GPU Power, Total power, and CPU power all have long lower tails"). Do not write multi-clause sentences with three different observations.
 
-The triggers are evaluated against the entry's `percentiles` and `mean / min / max`, with `range = max − min` (skip if 0). Use the trigger to decide whether to comment — **do not quote percentile values, the rule name, or symbols like p25 / p95 in the prose**. Describe the shape in plain language.
+The triggers are evaluated against the entry's `percentiles` and `mean / min / max`, with `range = max − min` (skip if 0). Use the trigger to decide whether to comment — **do not quote percentile values, the rule name, or symbols like p25 / p95 in the prose**. Describe the shape in plain language. The percentiles carry no timing, so do not say when or why (startup, teardown, idle stretches, ramp-up).
 
-- **Saturated / pinned** — `(p95 − p25) < 0.01 × range`. Phrasing: *"Frequency sits at the boost clock most of the time; mean is dragged down by idle stretches."* **Do not** write this bullet for GPU Utilization: near-0/near-100 utilization is the expected norm, so "utilization is bimodal/pinned" is not a useful observation on its own. Only comment on utilization shape if it is genuinely surprising for the job (e.g. a steady mid-range plateau, or far more idle time than the runtime suggests) — and then say *what* it implies, not that it is bimodal.
-- **Wide outer tail (upper or lower)** — `(max − p95) > (p95 − p5)` or `(p5 − min) > (p95 − p5)`. Phrasing: *"Memory power: most nodes draw 81–94 W, with a few spiking to 129 W."*
-- **Skewed** — `|mean − p50| > 0.1 × (p95 − p5)`. Phrasing: *"GPU Power, Total power, CPU power: long lower tails (startup/teardown samples) drag the mean below the typical reading."*
+- **Saturated / pinned** — `(p95 − p25) < 0.01 × range`. Phrasing: *"Frequency sits at the boost clock most of the time; a minority of lower readings pulls the mean down."* **Do not** write this bullet for GPU Utilization: near-0/near-100 utilization is the expected norm, so "utilization is bimodal/pinned" is not a useful observation on its own. Only comment on utilization shape if it is genuinely surprising for the job (e.g. most readings in a steady mid-range band, or most readings near 0) — and then describe that shape, not that it is bimodal.
+- **Wide outer tail (upper or lower)** — `(max − p95) > (p95 − p5)` or `(p5 − min) > (p95 − p5)`. Phrasing: *"Memory power: most readings are 81–94 W, with a few up to 129 W."*
+- **Skewed** — `|mean − p50| > 0.1 × (p95 − p5)`. Phrasing: *"GPU Power, Total power, CPU power: a long lower tail pulls the mean below the typical reading."*
 
 Numbers in bullets come from `mean`, `min`, `max`, or are described informally as "typical" / "most of the time" — the reader never sees percentile syntax. Aim for ≤4 bullets total; collapse same-shape metrics into one bullet rather than enumerating each.
 
-**Hardware counters table** (if `stats.hardware_counters` is non-null) — columns `Counter | Total` from `rows[]`. If `flops[]` is non-null, follow with a FLOPS line per precision showing **both** rates from each entry: `active_rate_flops_per_s` ("active", compute speed while accumulating) and `effective_rate_flops_per_s` ("effective", over full wall time including startup idle) alongside `total_flops`. When any contributing row has `monotonic == false`, append a note that a downward step (counter reset or multiplexing) was detected: for a reset the figures are increase-summed across the break, and for a multiplexed counter they are not a total (see the `stats.hardware_counters` schema note).
+**Hardware counters table** (if `stats.hardware_counters` is non-null) — columns `Counter | Total` from `rows[]`. Rows carry no unit: most counters count events, but `FETCH_SIZE` and `WRITE_SIZE` are kilobytes of HBM read and written, so convert their `total` per the `KiB` row of Unit Selection (a rate per the `KiB/s` row), never labelling the raw figure as bytes. If `flops[]` is non-null, follow with a FLOPS line per precision showing **both** rates from each entry: `active_rate_flops_per_s` ("active", compute speed while accumulating) and `effective_rate_flops_per_s` ("effective", over full wall time including startup idle) alongside `total_flops`. When any contributing row has `monotonic == false`, append a note that a downward step (counter reset or multiplexing) was detected: for a reset the figures are increase-summed across the break, and for a multiplexed counter they are not a total (see the `stats.hardware_counters` schema note).
 
 xGMI read/write appears as additional rows in the combined gauge table (rates) and counter totals table (totals) when present — no separate section.
 
@@ -315,7 +315,7 @@ Lead with one summary line from the top-level fields: distinct kernels (`num_ker
 | Kernel | Total time | Dispatches | Mean | % time |
 |--------|-----------:|-----------:|-----:|-------:|
 
-- **Kernel** — truncate the full `kernel` name to ~60 chars with a trailing ellipsis; keep it inline-code formatted.
+- **Kernel** — shorten the full `kernel` name to about 60 chars, keeping the part that tells the rows apart: when names share a long wrapper prefix (e.g. Kokkos `void Kokkos::Impl::hip_parallel_launch_…<Kokkos::Impl::Parallel…<`), drop the shared part and keep the functor or function name. Mark each cut with `…`; keep it inline-code formatted.
 - **Total time** — convert `total_duration_ns` to s / ms (pick a readable unit per the Unit Selection philosophy: ns → µs ÷ 1e3 → ms ÷ 1e6 → s ÷ 1e9).
 - **Dispatches** — `dispatches`.
 - **Mean** — convert `mean_duration_ns` to µs / ms.
@@ -338,14 +338,14 @@ A small section emerges naturally in `by_gpu_id` (n ≤ 8 on MI250X), and also i
 
 **Do not write an intro paragraph for the Variance section.** Go straight from the `## Variance` heading to the first subsection heading. The column names (`Min`, `Typical`, `Max`) and the subsection headers (`Node-level variance (3 of 14 gauges varied)`) carry the necessary context; an explanatory paragraph that defines them is redundant for the intended reader.
 
-**Folded kernel-variance table (shared rule for every subsection).** When the kernel-variance list for a subsection's axis is non-empty (`stats.kernels.variance.by_node` for Node-level, `by_gpu_id` for GPU-ID, `by_gpu` for GPU-level), append a kernel table **after** that subsection's gauge content, under a `**Kernel mean dispatch duration**` bold lead-in (no extra heading). The compared quantity is each kernel's mean dispatch duration (ns/dispatch, `reduction: ratio`). Render it **transposed** — one row per kernel, columns `Min | Typical | Max` (`min.value`; `p50` for large-n or the median of `all` for small-n; `max.value`). Convert ns → µs/ms per Unit Selection, truncate kernel names (~60 chars + ellipsis), and add no `cv`/`n`/spread columns. Factual tone only — never call a kernel slow or a straggler.
+**Folded kernel-variance table (shared rule for every subsection).** When the kernel-variance list for a subsection's axis is non-empty (`stats.kernels.variance.by_node` for Node-level, `by_gpu_id` for GPU-ID, `by_gpu` for GPU-level), append a kernel table **after** that subsection's gauge content, under a `**Kernel mean dispatch duration**` bold lead-in (no extra heading). The compared quantity is each kernel's mean dispatch duration (ns/dispatch, `reduction: ratio`). Render it **transposed** — one row per kernel, columns `Min | Typical | Max` (`min.value`; `p50` for large-n or the median of `all` for small-n; `max.value`). Convert ns → µs/ms per Unit Selection, shorten kernel names as in the Top kernels table, and add no `cv`/`n`/spread columns. Factual tone only — never call a kernel slow or a straggler.
 
-**Folded hardware-counter-totals table (shared rule for every subsection).** When the hardware-counter-variance list for a subsection's axis is non-empty (`stats.hardware_counters.variance.by_node` for Node-level, `by_gpu_id` for GPU-ID, `by_gpu` for GPU-level), append a counter table **after** that subsection's gauge (and kernel) content, under a `**Hardware counter totals**` bold lead-in (no extra heading). The compared quantity is each GCD's cumulative counter total (`reduction: total`), a FLOPS-imbalance proxy. Render it **transposed** — one row per counter (`entry.counter`), columns `Min | Typical | Max` (`min.value`; `p50` for large-n or the median of `all` for small-n; `max.value`). Counter totals are dimensionless counts; pick a readable magnitude (e.g. `M`/`G` suffix) and add no `cv`/`n`/spread columns. Factual tone only — never call a GCD a straggler.
+**Folded hardware-counter-totals table (shared rule for every subsection).** When the hardware-counter-variance list for a subsection's axis is non-empty (`stats.hardware_counters.variance.by_node` for Node-level, `by_gpu_id` for GPU-ID, `by_gpu` for GPU-level), append a counter table **after** that subsection's gauge (and kernel) content, under a `**Hardware counter totals**` bold lead-in (no extra heading). The compared quantity is each GCD's cumulative counter total (`reduction: total`), a FLOPS-imbalance proxy. Render it **transposed** — one row per counter (`entry.counter`), columns `Min | Typical | Max` (`min.value`; `p50` for large-n or the median of `all` for small-n; `max.value`). Counter totals are dimensionless counts, except `FETCH_SIZE`/`WRITE_SIZE`, which are KiB (see the Hardware counters table); pick a readable magnitude (e.g. `M`/`G` suffix) and add no `cv`/`n`/spread columns. Factual tone only — never call a GCD a straggler.
 
 **Folded RCCL table (shared rule for every subsection).** When `stats.rccl` is non-null and its variance list for the subsection's axis is non-empty, append it **last**, under a `**RCCL**` bold lead-in (no extra heading). Render it **transposed** — one row per entry, labelled `<collective> calls` for `collective_calls` entries and `Communicator init wait` for the init entry, columns `Min | Typical | Max` (same sources as the folded kernel table). Call counts are dimensionless; convert init wait ns → s per Unit Selection. Init wait only appears at GPU level. Add no `cv`/`n`/spread columns.
 
 #### Node-level variance
-If `stats.variance.by_node`, `stats.kernels.variance.by_node`, `stats.hardware_counters.variance.by_node`, **and** `stats.rccl.variance.by_node` are all empty (`[]`), write: **"All nodes behaved uniformly."** Otherwise render whichever parts have signal: the gauge table(s) below when `stats.variance.by_node` is non-empty, then the folded `**Kernel mean dispatch duration**` table (shared rule above) when `stats.kernels.variance.by_node` is non-empty, then the folded `**Hardware counter totals**` table when `stats.hardware_counters.variance.by_node` is non-empty, then the folded `**RCCL**` table when `stats.rccl.variance.by_node` is non-empty.
+If `stats.variance.by_node`, `stats.kernels.variance.by_node`, `stats.hardware_counters.variance.by_node`, **and** `stats.rccl.variance.by_node` are all empty (`[]`), write: **"No node-level metric varied above the CV threshold."** Otherwise render whichever parts have signal: the gauge table(s) below when `stats.variance.by_node` is non-empty, then the folded `**Kernel mean dispatch duration**` table (shared rule above) when `stats.kernels.variance.by_node` is non-empty, then the folded `**Hardware counter totals**` table when `stats.hardware_counters.variance.by_node` is non-empty, then the folded `**RCCL**` table when `stats.rccl.variance.by_node` is non-empty.
 
 For the gauge content, group entries by their `source` field (e.g. `GPU`, `Vendor`, `Host`, `Network`).
 
@@ -361,7 +361,7 @@ All three value columns are pure numbers in the row's display unit (no parenthet
 For the small-n case (`n ≤ 16`), keep the existing per-key table (one row per key, one column per entry) — that's the GPU-ID pattern below. No transposition needed because there's no key-vs-key cross-comparison to lose.
 
 #### GPU-ID variance
-If `stats.variance.by_gpu_id`, `stats.kernels.variance.by_gpu_id`, `stats.hardware_counters.variance.by_gpu_id`, **and** `stats.rccl.variance.by_gpu_id` are all empty (`[]`), write: **"All card slots behaved uniformly."** Otherwise render the gauge per-card table below when `stats.variance.by_gpu_id` is non-empty, then the folded `**Kernel mean dispatch duration**` table when `stats.kernels.variance.by_gpu_id` is non-empty, then the folded `**Hardware counter totals**` table when `stats.hardware_counters.variance.by_gpu_id` is non-empty, then the folded `**RCCL**` table when `stats.rccl.variance.by_gpu_id` is non-empty.
+If `stats.variance.by_gpu_id`, `stats.kernels.variance.by_gpu_id`, `stats.hardware_counters.variance.by_gpu_id`, **and** `stats.rccl.variance.by_gpu_id` are all empty (`[]`), write: **"No card-slot metric varied above the CV threshold."** Otherwise render the gauge per-card table below when `stats.variance.by_gpu_id` is non-empty, then the folded `**Kernel mean dispatch duration**` table when `stats.kernels.variance.by_gpu_id` is non-empty, then the folded `**Hardware counter totals**` table when `stats.hardware_counters.variance.by_gpu_id` is non-empty, then the folded `**RCCL**` table when `stats.rccl.variance.by_gpu_id` is non-empty.
 
 For the gauge content (small-n unless the GPUs are partitioned: a node with more than 16 card slots, such as MI355X in QPX or CPX mode, gets `percentiles` instead of `all`, so render it like a large-n section), render a single per-card table — one row per card present in any entry's `all`, one column per entry (column header = `entry.label`). Each cell shows the slot's mean (the value from `all[card]`). Slots absent from an entry's `all` (e.g. MI250X odd cards filtered out of Power) render as a dash. Pick display units per the Unit Selection rules. On a multi-node job a slot's value averages that card over every node, so never quote it as one GPU's; name individual GPUs only from `by_gpu`.
 
@@ -370,7 +370,7 @@ For the gauge content (small-n unless the GPUs are partitioned: a node with more
 Do not write an intro paragraph above the table — the section header and table column carry the metric name, and the table itself shows the per-slot values. After the table, write at most one short line of context that adds something the table cannot show, but only when it is backed by the architecture notes under GPU Architecture Handling (e.g. a note that MI250X odd cards are filtered out of Power because the even card reports the power of both GCDs). Do not assert causal mechanisms that those notes do not document. Skip the line if there's nothing architecture-specific and documented to say.
 
 #### GPU variance
-If `stats.variance.by_gpu`, `stats.kernels.variance.by_gpu`, `stats.hardware_counters.variance.by_gpu`, **and** `stats.rccl.variance.by_gpu` are all empty (`[]`), write: **"All GPUs behaved uniformly."** Otherwise render the gauge table(s) below when `stats.variance.by_gpu` is non-empty, then the folded `**Kernel mean dispatch duration**` table when `stats.kernels.variance.by_gpu` is non-empty, then the folded `**Hardware counter totals**` table when `stats.hardware_counters.variance.by_gpu` is non-empty, then the folded `**RCCL**` table when `stats.rccl.variance.by_gpu` is non-empty.
+If `stats.variance.by_gpu`, `stats.kernels.variance.by_gpu`, `stats.hardware_counters.variance.by_gpu`, **and** `stats.rccl.variance.by_gpu` are all empty (`[]`), write: **"No GPU-level metric varied above the CV threshold."** Otherwise render the gauge table(s) below when `stats.variance.by_gpu` is non-empty, then the folded `**Kernel mean dispatch duration**` table when `stats.kernels.variance.by_gpu` is non-empty, then the folded `**Hardware counter totals**` table when `stats.hardware_counters.variance.by_gpu` is non-empty, then the folded `**RCCL**` table when `stats.rccl.variance.by_gpu` is non-empty.
 
 For the gauge content, group entries by `source`. Large-n (typical): one table per source group, **transposed so each metric is a row**, with columns `Min | Typical | Max` (`min.value`, `p50`, `max.value`) — same shape as Node-level, no `cv`/`n`/spread row. Small-n (`n ≤ 16`, rare): full per-GPU table from `all`.
 
@@ -383,17 +383,17 @@ Outlier detection (same rule as before, applied per-entry per-axis):
 - **Upper outlier** — `max.value > p75 + 1.5 × IQR` (with `IQR = p75 − p25`).
 - **Lower outlier** — `min.value < p25 − 1.5 × IQR`.
 
-For each axis (`by_node`, `by_gpu`) iterate entries; for each entry that fires either trigger, attribute the outlier to the identified key (`min.instance` or `max.instance`, plus `card` for `by_gpu`). Aggregate across entries and axes by key, so a single node that's a lower outlier on four different metrics appears once with its four metrics enumerated.
+For each axis (`by_node`, `by_gpu`) iterate entries; for each entry that fires either trigger, attribute the outlier to the identified key (`min.instance` or `max.instance`, plus `card` for `by_gpu`). Aggregate across entries and axes by key, so a single node that's a lower outlier on four different metrics appears once with its four metrics enumerated. For n > 16 an entry names only its `min` and `max` keys, so never call a named key the only outlier. When the user asks which nodes or GPUs stood out, also run `omnistat-inspect ... job JOBID report --verbose --cv-threshold 0.02 > $SCRATCH/report-verbose.json` (same `--cache-dir`) and apply the same bounds to every key in each entry's `all`; keep rendering the default tables, not the verbose per-key ones.
 
 Rendering rules for the paragraph:
 
 - Order keys by **trigger count, descending** — the host that fires the most outliers leads. Ties broken alphabetically by key.
 - For each key, one bullet (or one sentence) listing the metrics it triggered on, with direction in parens (`low` / `high`).
 - When a key also appears in a `health.health.indicators[]` entry (e.g. it is a `push_exceeded` `worst_instance` or a `thermal`/`ras` `instance`), append a brief tie-in (e.g. *"; also the node with the longest push duration"*).
-- When a key appears on both `by_node` and `by_gpu` (e.g. a node that's a low-power outlier at the node level AND has the per-GPU `node:card` echo), surface that as a single line ("`frontier04313` — low on GPU Power, Total power, Accelerator power (node), per-GPU Power on card 2; also the node with the longest push duration.").
+- When a key appears on both `by_node` and `by_gpu`, surface it as a single line. A node's value for a GPU metric combines all its GPUs, so one GPU can move it: when the node's other GPUs are typical on that metric, name the outlying GPU or GPUs and say they move the node's value, rather than calling the node low or high ("`frontier04313` — low on Total power and Accelerator power (node); card 2 low on GPU Power, enough to lower the node's mean; also the node with the longest push duration.").
 - If no outliers fired anywhere in the Variance section, omit the paragraph entirely. Do **not** write "no outliers detected."
 
-The paragraph header is **bold "Notable nodes / GPUs."** (no `###`); it sits at the bottom of the Variance section after the last subsection's "Uniform across …" sentence (if present).
+The paragraph header is **bold "Notable nodes / GPUs."** (no `###`); it sits at the bottom of the Variance section after the last subsection's "No … varied above the CV threshold" sentence (if present).
 
 Skew, kurtosis, the literal percentile vocabulary, Tukey/IQR rule names, and the bounds themselves never appear in the rendered report — they're tools the agent uses to gate, not language for the reader.
 
@@ -412,9 +412,9 @@ The JSON carries **raw indicators with no severity or status** — you assign bo
 | `push_exceeded` | `nodes_exceeded ≥ 0.5 × expected_nodes` **or** `worst_max_push ≥ 5 × push_interval` → **critical**; else **warning** | "`<nodes_exceeded>` nodes exceeded the `<push_interval>` s push interval; worst `<worst_instance>` at `<worst_max_push>` s." |
 | `push_trend` | `ratio = second_half_mean / first_half_mean`; `ratio ≥ 2` → **critical**; `1.25 ≤ ratio < 2` → **warning** | "Mean push duration rose from `<first_half_mean>` s to `<second_half_mean>` s (≈`<ratio>`×)." |
 
-**Overall status** = the worst severity across all rendered rows, ordered `ok < info < warning < critical`. If `indicators[]` is empty, the status is **ok** and you write a single line (e.g. "No hardware-health indicators were flagged.") instead of a findings table. In CSV mode, add that the RAS and push-health checks could not run because the export does not carry their data.
+**Overall status** = the worst severity across all rendered rows, ordered `ok < info < warning < critical`. If `indicators[]` is empty, the status is **ok** and you write a single line (e.g. "No hardware-health indicators were flagged.") instead of a findings table. That line does not show which checks had data. On a TSDB, always run `omnistat-inspect --tsdb-url $TSDB_URL db info` and name the checks that had no data, in this section and in any health statement in the reply: with no `rocm_ras_*` metrics, "RAS counters were not collected"; with no `omnistat_perf_push_background_seconds` (runs too short for periodic pushes have none), "push timings were not recorded". In CSV mode, say that the RAS and push-health checks could not run and that there is no HBM temperature, because the export does not carry that data. When the user wants RAS next time, name `enable_ras_ecc = True` (every shipped config sets it `False`; see omnistat-job-monitoring) and, since no CSV export carries RAS, keeping the database.
 
-Do not surface an indicator's raw JSON field names as table columns — fold them into the `Details` sentence.
+Do not surface an indicator's raw JSON field names as table columns — fold them into the `Details` sentence. The severity and overall status are the whole judgement: do not add what an indicator may cause or what to do with the GPU or node.
 
 ### Report Metadata
 
@@ -479,8 +479,8 @@ FLOPS arrive computed in `stats.hardware_counters.flops`. To judge whether a fig
 
 Architecture-specific rendering notes:
 
-- **MI250X** — odd cards report 0 W and the even card of each package reports the power of both GCDs; `omnistat-inspect` already filters all-zero odd-card series, so Power appears with `n=256` rather than `512` in `by_gpu`. Render `GPU Power (W)` rows as-is without a "(even cards only)" qualifier.
-- **MI300X** — no power-reporting quirk; each OAM is a single card, so Power `by_gpu` series count matches the full GPU count.
+- **MI250X** — odd cards report 0 W and the even card of each package reports the power of both GCDs; `omnistat-inspect` already filters all-zero odd-card series, so Power appears with `n=256` rather than `512` in `by_gpu`. Render `GPU Power (W)` rows as-is without a "(even cards only)" qualifier. Each such value is one package's power (two GCDs), so in prose, including the reply to the user, give it per package, never per GCD.
+- **MI300X** — no power-reporting quirk; each OAM is a single card, so Power `by_gpu` series count matches the full GPU count. `flops[]` has no FP8 entry; the `SQ_INSTS_VALU_MFMA_MOPS_F8` row in `rows[]` is matrix work that `flops[]` does not include.
 - **MI355X** — no power-reporting quirk; each OAM is a single card, so Power `by_gpu` series count matches the full GPU count. `flops[]` has no FP8 or FP6/FP4 entries; the `SQ_INSTS_VALU_MFMA_MOPS_F8` and `_F6F4` rows in `rows[]` are matrix work that `flops[]` does not include.
 
 ## Verbose-Mode Rendering Rule
@@ -494,6 +494,7 @@ Verbose mode also expands `stats.kernels.top` from the top 10 to **all `num_kern
 
 ## Tone and Style Rules
 
+- **The reply follows these rules too**, apart from what the user asked beyond the report (collection advice from omnistat-job-monitoring, the VictoriaMetrics URL and status). When you summarize the report, add no causes ("likely rank 0", "idle at the run's edges", "uneven work"), consequences ("can corrupt results"), verdicts beyond the derived health status and the Notable nodes / GPUs paragraph ("nothing concerning", "not hardware trouble", "everything else was uniform") or actions on the hardware (inspect, drain, replace). If the user wants the why, offer omnistat-job-analysis.
 - **Factual and descriptive** — present numbers, do not interpret them or draw conclusions about performance.
 - **Architecture-specific behaviors are facts, not anomalies** — note them matter-of-factly.
 - **Health findings** — derive severity at render time per the "Deriving health severity" table; the JSON carries raw indicators only.
@@ -501,7 +502,7 @@ Verbose mode also expands `stats.kernels.top` from the top 10 to **all `num_kern
 - **Markdown tables** for multi-value statistics — keep them scannable.
 - **One combined gauge table** — all Mean/Max gauges in a single table with a Source column.
 - **Variance is its own section** — never embed variability tables in Metrics Stats.
-- **No recommendations, root cause analysis, or hypothesis testing.**
+- **No recommendations, root cause analysis, or hypothesis testing in the report card.** Next-run collection advice comes from omnistat-job-monitoring, diagnosis from omnistat-job-analysis.
 
 ## Conciseness Rules
 
@@ -511,7 +512,3 @@ Verbose mode also expands `stats.kernels.top` from the top 10 to **all `num_kern
 - **GPU table: omit MCLK, CU occupancy.**
 - **Host metrics: CPU utilization and memory only** — omit load average.
 - **Data collection quality: omit gap percentiles and onset range.**
-
-## Report Metadata source
-
-Read `query_stats.total_queries` and `query_stats.total_query_time_seconds` directly from the `report.json` envelope — there is no separate `query_log.json` to parse, and no `metadata` block.

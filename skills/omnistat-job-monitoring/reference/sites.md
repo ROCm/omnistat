@@ -25,7 +25,7 @@ With 1.16.0, use this module rather than `omnistat-wrapper`, and run the command
 
 **Module versions.** `omnistat/1.16.0` supports every level. `omnistat/1.15.0` supports basic telemetry and counters (with its own `build-count` library). `omnistat/1.14.0` supports basic telemetry; its site config sets `job_detection_file` to `%(XDG_RUNTIME_DIR)s/omni_rmsjobinfo`, which the exporters cannot expand, so add the per-user job-info lines from [troubleshooting.md](troubleshooting.md#startup) on the template's config-edit line.
 
-**Site config** (`omnistat.lux`): ROCm SMI (`enable_rocm_smi = True`, `enable_amd_smi = False`) with `rocm_path = /opt/rocm-7.14.0`; `allowed_ips = 127.0.0.1, 0.0.0.0`; `enable_rms = True`; `enable_ras_ecc = False`; collector subtimers on (`omnistat_perf_runtime_seconds` per collector); `enable_proc_io_stats = True`; port counters for the Thor2 NICs; VictoriaMetrics v1.109.0 from `/sw/lux/amdsw/omnistat/`; port 8001; `job_detection_file = /tmp/omni_rmsjobinfo`. Counter profiles: `default`, `hbm`, `flops_gpuid` (3 sets, GPUs 0/3/6, 1/4/7, 2/5), `cache_l1l2_hitrate_gpuid`, `cache_l2_hitrate`. For HBM traffic use `hbm_gpuid` instead of `hbm`: MI355X cannot collect both HBM counters in one set ([counters.md](counters.md#profiles-and-sampling-modes)). All counter and trace switches are off.
+**Site config** (`omnistat.lux`): ROCm SMI (`enable_rocm_smi = True`, `enable_amd_smi = False`) with `rocm_path = /opt/rocm-7.14.0`; `allowed_ips = 127.0.0.1, 0.0.0.0`; `enable_rms = True`; `enable_ras_ecc = False`; collector subtimers on (`omnistat_perf_runtime_seconds` per collector); `enable_proc_io_stats = True`; port counters for the Thor2 NICs; VictoriaMetrics v1.109.0 (`victoria_binary = /sw/lux/amdsw/omnistat/victoria-metrics-linux-amd64-v1.109.0/victoria-metrics-prod`); exporter port 8001; `job_detection_file = /tmp/omni_rmsjobinfo`. Counter profiles: `default`, `hbm`, `flops_gpuid` (3 sets, GPUs 0/3/6, 1/4/7, 2/5), `cache_l1l2_hitrate_gpuid`, `cache_l2_hitrate`. For HBM traffic use `hbm_gpuid` instead of `hbm`: MI355X cannot collect both HBM counters in one set. `omnistat.lux` does not define `hbm_gpuid`: add it on the template's config-edit line as in [counters.md](counters.md#profiles-and-sampling-modes), or `setup` stops the job at that run. All counter and trace switches are off.
 
 **Prebuilt tool libraries** (list them with `ls -d "$OMNISTAT_DIR"/build-*` after loading the module):
 
@@ -35,7 +35,7 @@ With 1.16.0, use this module rather than `omnistat-wrapper`, and run the command
 | tracing | `$OMNISTAT_DIR/build-trace-rocm-7.2.4/libomnistat_trace.so` | ROCm 7.2.4 |
 | tracing | `$OMNISTAT_DIR/build-trace-rocm-7.14.0/libomnistat_trace.so` | ROCm 7.14.0 |
 
-Validate a counters pass on a short one-node run of the real application first (`APP_LIMIT` of a few minutes), as with any new tier. Pick the trace build for the ROCm runtime the application actually uses. An application from a module with a private ROCm runtime needs the build for that runtime: the `lux-rccl` module's RCCL tests, for example, run on ROCm 7.14.0. Write the path out; the documentation's `build-trace-$(basename ${ROCM_PATH})` only resolves when `ROCM_PATH` is a versioned directory with a matching build, and a missing path aborts the application.
+Validate a counters pass on a short one-node run of the real application first (a few minutes, shortened through the application's own options rather than `APP_LIMIT`), as with any new tier. Pick the trace build for the ROCm runtime the application actually uses. An application from a module with a private ROCm runtime needs the build for that runtime: the `lux-rccl` module's RCCL tests, for example, run on ROCm 7.14.0. Write the path out; the documentation's `build-trace-$(basename ${ROCM_PATH})` only resolves when `ROCM_PATH` is a versioned directory with a matching build, and a missing path aborts the application.
 
 **Storage.** The site default puts the database on Lustre, per job, under `/lustre/orion/<account>/scratch/<user>/omnistat/<jobid>`. Lux `$HOME` lacks `flock`, so never put the database there (moving it there after the job is fine). Node-local `/tmp` also works, if the database is copied to shared storage before the job ends. Put the run directory on Lustre as well: `$HOME` is NFS, and on a 2-node run there only one node's lines survived in the shared `exporter.log`.
 
@@ -63,7 +63,7 @@ RUN_DIR=/lustre/orion/${SLURM_JOB_ACCOUNT}/scratch/$USER/omnistat-run/$SLURM_JOB
 
 The counter module in the exporters finds ROCm through the `LD_LIBRARY_PATH` of the shell that runs `--start`, so do not change ROCm modules in the batch shell between `--start` and teardown. Load the application's ROCm and other modules inside the application's subshell instead (next section).
 
-Check on a compute node before the first counters pass: `srun -N1 -n1 cat /proc/sys/kernel/perf_event_paranoid` (want 2 or less). Always run the teardown inside the job.
+Check on a compute node before the first counters pass: `srun -N1 -n1 cat /proc/sys/kernel/perf_event_paranoid` (want 2 or less). Always run the teardown inside the job. An `salloc` shell on Lux runs on the first compute node, so the template works there unchanged.
 
 ### Application modules
 

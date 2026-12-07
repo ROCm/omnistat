@@ -37,7 +37,7 @@ Analyze GPU telemetry data collected by Omnistat for HPC/AI workloads. This skil
 This skill is built entirely around `omnistat-inspect`, the consolidated analysis CLI. It is your single entry point for every phase:
 
 - **Baseline characterization** — `omnistat-inspect --tsdb-url $TSDB_URL job JOBID report` produces the structured report card (overview, stats, variance, data-collection, health). Start every analysis here: it is the fastest way to understand scale, runtime, utilization, variance, and health in a single call.
-- **Deep-dive subcommands** — `job JOBID info` (metadata/topology), `stats` (gauges, counters, hardware counters, kernel and RCCL traces, and per-node/per-GPU variance), `health` (data-collection coverage and health checks), `iterations` (iteration boundaries and per-iteration stats), `query` (arbitrary PromQL), and `timeseries` (raw series export).
+- **Deep-dive subcommands** — `job JOBID info` (metadata/topology), `stats` (gauges, counters, hardware counters, kernel and RCCL traces, and per-node/per-GPU variance), `health` (data-collection coverage and health checks), `iterations` (iteration boundaries and per-iteration stats), `query` (arbitrary PromQL), and `timeseries` (raw series export). `query` and `timeseries` return `series: [{labels, timestamps, values, num_points}]`; each value is a string, as in the Prometheus API, so convert it with `float()` before comparing or doing arithmetic. An empty `series` list (`num_series` 0) means nothing matched, not a value of 0: `timeseries` scopes a metric to the job itself, but in `query` `$job` only becomes `jobid="JOBID"`, a label only `rmsjob_*` series carry, so other metrics need the `rmsjob_info` join (*Query Patterns* in [reference/inspect.md](reference/inspect.md)).
 - **Data-source inspection** — `omnistat-inspect --tsdb-url $TSDB_URL db info` lists the jobs and metrics available in the backend (no job context required).
 
 For anything not covered by a subcommand, drop to raw PromQL via `query` (TSDB) or `curl` against the TSDB HTTP API.
@@ -49,7 +49,7 @@ Pass the same `--cache-dir` on every call so discovery runs once and later calls
 ## Prerequisites
 
 1. **Data source** — one of:
-   - **VictoriaMetrics serving the Omnistat database**. Given only the database directory (the run's `victoria_datadir`, containing `data/`), open it as in [reference/database.md](reference/database.md): reuse a VictoriaMetrics already serving that directory; otherwise start one on port 9090 if it is free, else 8428 or another free port, always with `-retentionPeriod=100y` (the one-month default deletes older data). Never stop an instance you did not start. OR
+   - **VictoriaMetrics serving the Omnistat database**. Given only the database directory (the run's `victoria_datadir`, containing `data/`), open it as in [reference/database.md](reference/database.md): reuse a VictoriaMetrics already serving that directory; otherwise start one on port 9090 if it is free, else 8428 or another free port, always with `-retentionPeriod=100y -search.maxPointsPerTimeseries=90000` (the defaults delete data older than a month and cap points too low for long jobs), saving its PID in `victoria.pid`. Never stop an instance you did not start. In the final reply, give the URL, say whether you reused or started each instance, and for one you started, that it is still running and stops with `kill $(cat <full path>/victoria.pid)`. OR
    - **CSV exports** from `omnistat-query --export` (no TSDB required)
 2. **Omnistat installed** in the active Python environment, which provides `omnistat-inspect`: the latest release with `pip install --extra-index-url https://stable.repo.amd.com/rocm/extras/omnistat/whl-next/ omnistat`, or `pip install .` from a git checkout (see the user-mode installation guide at https://rocm.github.io/omnistat/). Confirm with `which omnistat-inspect`.
 3. **Job ID(s)** to analyze (discover available jobs with `omnistat-inspect --tsdb-url $TSDB_URL db info`; a CSV export usually lists none, see CSV Mode)
@@ -88,6 +88,8 @@ Follow this top-down, hypothesis-driven workflow. Each phase builds on the previ
 
 **Report what you observe, not what you expect.** If a metric looks unusual, describe the observation and its magnitude. Do not assume it is a problem unless you have evidence of impact (e.g., on runtime, throughput, or health). An observation like "5% of GPUs use 10x more VRAM than the rest" is a fact; "there is a memory imbalance problem" is an interpretation that may be wrong.
 
+**A slowdown needs a reference.** Utilization, clocks and power show how busy the hardware was, not how fast the application progressed. A GPU or node that lags its peers within the job is evidence you can report, but whether the whole job ran slower than it should have needs a baseline job or application throughput (`overview.figure_of_merit`, or step times from the application's log). Without either, say so in the findings, finish the analysis of what the data shows, and ask for one in the reply. If nothing holds the job back, say in the Findings Summary and at the start of the reply that no faulty node or GPU was found, even when the user suspects one. A node that differs only in host activity (CPU, disk writes) while its GPUs match the rest does not hold the job back without evidence of impact: report it after that as an observation, not as the anomalous or problem node or as something to fix.
+
 ### Job Discovery and Characterization
 
 **The first step of every analysis is the one-shot report.** It is the factual baseline the rest of the workflow builds on — a single call that returns the job overview, the full `stats` block (gauges, counters, hardware counters, kernels, RCCL, variance), and the `health` block (data-collection coverage + hardware health). Save it and reuse its embedded blocks; the downstream sections below consume this output rather than re-fetching the same data.
@@ -120,7 +122,7 @@ After discovering the job, identify the GPU architecture from the available metr
 
 Architecture profiles are in this skill's `gpus/` directory. Read the matching profile before proceeding to data-collection and health validation.
 
-**Detection:** Use `overview.gpu_type` from the `job info` output and apply these substring rules (`MI250` or `MI200 (MCM)` → MI250X; `MI300` → MI300X; `MI355` → MI355X, whose type string is `AMD Instinct MI355 OAM`, without the X). When `gpu_type` is a list, apply the rule to each element.
+**Detection:** Use `overview.gpu_type` from the report (top-level `gpu_type` in `job info` output) and apply these substring rules (`MI250` or `MI200 (MCM)` → `gpus/mi250x.md`; `MI300` → `gpus/mi300x.md`; `MI355` → `gpus/mi355x.md`; the MI355X type string is `AMD Instinct MI355 OAM`, without the X). When `gpu_type` is a list, apply the rule to each element.
 
 The architecture profile contains critical information for correct interpretation of the data (e.g., which GPU cards report power, thermal throttling thresholds, RAS error block meanings).
 
@@ -151,7 +153,7 @@ Before analyzing performance, verify that data collection was complete and relia
 omnistat-inspect --tsdb-url $TSDB_URL --cache-dir $SCRATCH/cache job JOBID health
 ```
 
-The `health` block covers both data-collection coverage (completeness, timing stagger, gaps) and hardware health (RAS errors, thermals, power).
+The `health` block covers both data-collection coverage (completeness, timing stagger, gaps) and hardware health (RAS errors, thermals, push timing).
 
 #### Data-collection coverage (part of `health`)
 
@@ -165,10 +167,10 @@ Review the coverage portion of the health report for:
 #### Hardware health (`health`)
 
 Review the health report for:
-- **RAS errors**: Any hardware errors during the job
+- **RAS errors**: Any hardware errors during the job. This check needs `rocm_ras_*` metrics (listed by `db info`); without them, report RAS as not collected, not as clean. With them, `health` compares the counters only at coarse-step points (*Step Selection* in [reference/inspect.md](reference/inspect.md)) and can miss errors, so read each listed counter with `timeseries --metric <name> > $SCRATCH/<name>.json`: a series' last value minus its first is that GPU's errors during the job. Any uncorrectable error is critical (*RAS Error Interpretation* in [reference/domain.md](reference/domain.md))
 - **Thermal issues**: GPUs running hot
-- **Power anomalies**: Unexpected zero-power readings
-- **Push health**: Whether pushing samples to the TSDB took longer than the configured push interval (a data-collection signal, not an application metric)
+- **Power anomalies**: not a `health` check. Power series that read 0 W for the whole job are left out of `stats` (expected for MI250X odd cards); `timeseries --metric rocm_average_socket_power_watts` keeps them, so use it to find a GPU that reported no power
+- **Push health**: Whether pushing samples to the TSDB took longer than the configured push interval (a data-collection signal, not an application metric). This check needs `omnistat_perf_push_background_seconds` (listed by `db info`; runs shorter than about two push intervals have none); without it, say push timings were not recorded, not that pushes were normal
 
 If critical issues are found, note them -- they may explain performance anomalies found later.
 
@@ -185,7 +187,7 @@ The job's `stats` are **already in the baseline report** (`report_JOBID.json` �
 omnistat-inspect --tsdb-url $TSDB_URL --cache-dir $SCRATCH/cache job JOBID stats > $SCRATCH/stats_JOBID.json
 ```
 
-The `stats` block has keys `gauges`, `counters`, `hardware_counters`, `kernels`, `rccl`, and `variance`; `hardware_counters`, `kernels` and `rccl` are `null` when their collector was off. Counter metrics (cumulative values like bytes transferred, energy consumed) are automatically detected and produce delta-based totals. Gauge metrics produce mean/min/max/cv/percentiles. The `cv` (coefficient of variation) field measures relative dispersion — high CV indicates non-uniform distribution across GPUs or nodes.
+The `stats` block has keys `gauges`, `counters`, `hardware_counters`, `kernels`, `rccl`, and `variance`; `hardware_counters`, `kernels` and `rccl` are `null` when their collector was off. `rccl` needs an `omnistat-inspect` newer than Omnistat 1.16, the release that added RCCL tracing. With an older `omnistat-inspect`, `stats` has no `rccl` key: never conclude that RCCL tracing was off; if `db info` lists `omnistat_rccl_*`, read those series with `timeseries` or `query` instead. `gauges` and `counters` are lists of rows identified by `name` (the metric) and `label`: a gauge row carries `mean`, `min`, `max`, `n`, `cv`, `unit` and `percentiles` (`{p5, p25, p50, p75, p95}`); a counter row (a cumulative metric such as bytes or energy) carries its job delta as `total`, and `unit`. Standalone `stats` prints these keys at the top level of its output, with no `stats` wrapper. The `cv` (coefficient of variation) field measures relative dispersion — high CV indicates non-uniform distribution across GPUs or nodes.
 
 #### Step 2: Identify anomalous metrics
 
@@ -198,15 +200,15 @@ Review the gauge and counter stats. For each metric, check for:
 
 #### Step 3: Inspect the variance breakdown
 
-The `variance` block in the same `stats` output already drills into any metric whose between-node or between-GPU CV exceeds the threshold (default `cv_threshold=0.05`; override with `--cv-threshold`). Each entry first collapses every spatial key's whole-job series to **one scalar** — the `reduction` field names which one: `temporal_mean` (time-average of samples; plain gauges), `rate` (a node's Δtotal ÷ the whole time that node reported, normally the full job rather than only while the counter moved; network RX/TX and xGMI rate gauges, `by_node` only), `ratio` (Δa ÷ Δb between two counters; kernel mean dispatch duration = Δduration ÷ Δdispatches), or `total` (a single reset-aware cumulative-counter delta per key). Counter metrics (`COUNTER_LIST`: IO, network, vendor energy, xGMI) now participate in `stats.variance` with `reduction: "total"`, grouped by `source` like gauges — every counter gets a `by_node` entry; GPU-source counters (xGMI) also get `by_gpu`/`by_gpu_id`. It then carries the **between-key `cv`** (dispersion across those per-key reduced values), `min`/`max` (the lowest/highest per-key reduced value and the key that owns it — extremes of per-key reductions, **not** absolute sample minima/maxima; for plain gauges those are `stats.gauges[].min`/`max`, while the rate rows there carry these same per-node rates), and either an `all` map listing every key (when `n ≤ 16`) or `percentiles` over the per-key values (when `n > 16`; `--verbose` adds `all` too). The three groupings:
+The `variance` block in the same `stats` output already drills into any metric whose between-node or between-GPU CV exceeds the threshold (default `cv_threshold=0.05`; override with `--cv-threshold`). Each entry first collapses every spatial key's whole-job series to **one scalar** — the `reduction` field names which one: `temporal_mean` (time-average of samples; plain gauges), `rate` (a node's Δtotal ÷ the whole time that node reported, normally the full job rather than only while the counter moved; network RX/TX and xGMI rate gauges, `by_node` only), `ratio` (Δa ÷ Δb between two counters; kernel mean dispatch duration = Δduration ÷ Δdispatches), or `total` (a single reset-aware cumulative-counter delta per key). Counter metrics (`COUNTER_LIST`: IO, network, vendor energy, xGMI) now participate in `stats.variance` with `reduction: "total"`, grouped by `source` like gauges — every counter gets a `by_node` entry; GPU-source counters (xGMI) also get `by_gpu`/`by_gpu_id`. It then carries the **between-key `cv`** (dispersion across those per-key reduced values), `min`/`max` (the lowest/highest per-key reduced value and the key that owns it — extremes of per-key reductions, **not** absolute sample minima/maxima; for plain gauges those are `stats.gauges[].min`/`max`, while the rate rows there carry these same per-node rates), and either `all` listing every key (when `n ≤ 16`) or `percentiles` over the per-key values (when `n > 16`; `--verbose` adds `all` too). `min` and `max` are objects holding `value` plus the grouping's key fields below; `all` is a `{key: value}` map in `by_node` and `by_gpu_id` but a list of `{instance, card, value}` objects in `by_gpu`. `variance` itself is an object; the three groupings below are its lists of entries:
 - `by_node` — one reduced value per node (`{instance}`); straggler nodes, systemic vs. node-local effects
 - `by_gpu_id` — one per card slot (`{card}`), the mean of that card number over every node; card-position effects
 - `by_gpu` — one per (node, card) (`{instance, card}`); individual GPU stragglers
 
-Use `--verbose` to force full per-entity arrays even for large jobs. To raise sensitivity, lower `--cv-threshold`:
+Use `--verbose` to force full per-entity arrays even for large jobs. On large jobs a missing entry does not show that the GPUs were uniform: from about 100 GPUs one GPU at half its peers' value stays under the default 0.05, and from about 400 an idle one does. A `by_gpu` `min` or `max` far outside the entry's `percentiles` is a single outlying GPU (`--verbose` lists any others): check that GPU's other metrics even when its node looks normal. To raise sensitivity, and on any job of about 100 GPUs or more, lower `--cv-threshold`:
 
 ```bash
-# More sensitive variance drill-down: run for BOTH jobs
+# More sensitive variance drill-down: run for BOTH jobs (variance is at the top level of this output, not under stats)
 omnistat-inspect --tsdb-url $TSDB_URL --cache-dir $SCRATCH/cache job JOBID stats --cv-threshold 0.02 --verbose > $SCRATCH/stats_verbose_JOBID.json
 ```
 
@@ -218,19 +220,12 @@ The variance breakdown answers critical questions that the global summary cannot
 
 **In comparative analysis:** examine the `variance` block for **both** the healthy and degraded jobs so you can compare at each grouping.
 
-The `variance` block exposes three groupings, from coarse to fine:
-
-| Grouping | Key | What it reveals |
-|----------|-----|-----------------|
-| Per-node | `by_node` | Straggler nodes; systemic vs. node-local effects |
-| Per-card-slot | `by_gpu_id` | Systematic card-position effects (e.g., all card-0s behaving differently) |
-| Per-GPU | `by_gpu` | Individual GPU outliers masked by node/slot averages |
-
 **GPU-specific guidance:**
 - Use **`by_gpu_id`** to check for systematic card-position effects (e.g., all card-0s behaving differently)
 - Use **`by_gpu`** to catch individual GPU outliers, and name and quote an outlier GPU only from `by_gpu` (`{instance, card}`). One GPU is diluted in its node's average and in its card slot: on a multi-node job a `by_gpu_id` value averages that card over every node, so one idle GPU on one of two nodes puts its slot's utilization at about half the busy value, and on many nodes it barely moves the slot
 - High CV in utilization may indicate load imbalance, but may also reflect intentionally heterogeneous workloads (e.g., data-parallel workers with unequal partition sizes). Do not assume imbalance is a problem without further evidence
 - VRAM near 100% = high memory usage (may or may not indicate pressure — some workloads intentionally fill VRAM)
+- `rocm_vram_busy_percentage` (listed by `db info`, not in the report) is memory-controller activity, not how full VRAM is and not a share of peak HBM bandwidth: do not convert it to TB/s or use it alone to decide whether a job is memory-bandwidth-bound. HBM bandwidth needs the `FETCH_SIZE`/`WRITE_SIZE` hardware counters (architecture profile)
 - Non-uniform VRAM (`Memory utilization` in `by_node`; it has no per-GPU variance entry, so check single GPUs with `timeseries --metric rocm_vram_used_percentage`) = different nodes or GPUs may be doing different work; investigate before labeling as imbalance
 
 **Network/host guidance:**
@@ -243,6 +238,7 @@ The `variance` block exposes three groupings, from coarse to fine:
 Before moving to iteration analysis or time-series analysis, verify:
 - [ ] For every metric that shows a significant anomaly or cross-job difference in the global summary, have you examined the `variance` groupings (`by_node`, `by_gpu_id`, `by_gpu`) to determine whether the issue is systemic or localized?
 - [ ] If a metric is uniform in the global summary but you expect variance, have you lowered `--cv-threshold` to confirm it is genuinely uniform rather than below the default gate?
+- [ ] Have you followed up every `by_node` and `by_gpu` `min` or `max` far outside its entry's `percentiles`, in the default and the lowered-threshold output? Report each such node or GPU with what sets it apart, even when others already explain the user's symptom: a ranking on one metric (e.g. clock) does not clear the others, so call no set of nodes or GPUs the only outliers before this check.
 - [ ] If GPU utilization differs, have you checked `by_node` to see whether all nodes are equally affected or if there are outliers?
 
 If the answer to any of these is no, go back and analyze the relevant variance data before proceeding.
@@ -404,8 +400,8 @@ When comparing healthy and degraded jobs, systematically check each potential ca
 | **CPU utilization** | Mean active cores, load1, temporal profiles | CPU contention |
 | **Memory** | VRAM usage, HBM clocks (MCLK), HBM temperature | Memory issues |
 | **Network throughput** | Per-interface rates while traffic flowed (from `timeseries`), total bytes per node | Network bottleneck |
-| **Hardware health** | RAS errors, thermal throttling, power | Hardware failures |
-| **Data collection** | Sampling interval, gaps, monitoring overhead | Measurement artifacts |
+| **Hardware health** | RAS errors (if collected), temperatures; GPUs that reported no power (`timeseries`) | Hardware failures |
+| **Data collection** | Sampling interval, gaps, push timing, monitoring overhead | Measurement artifacts |
 
 For each check, document whether the factor is **the same** (ruled out) or **different** (potential cause). At the end, you should have a short list of factors that actually differ, plus confidence about what does NOT explain the problem.
 
@@ -427,8 +423,9 @@ GPU-specific details (power reporting quirks, thermal limits, memory characteris
 
 Read the matching reference before interpreting these parts of the output:
 
-- **RAS errors in `health`:** *RAS Error Interpretation* in [reference/domain.md](reference/domain.md).
+- **RAS counters (`db info` lists `rocm_ras_*`), whether or not `health` flags them:** *RAS Error Interpretation* in [reference/domain.md](reference/domain.md).
 - **`stats.hardware_counters` is non-null:** *Hardware Counters* in [reference/domain.md](reference/domain.md), before interpreting counters or FLOPS.
+- **`stats.kernels` is non-null, or `db info` lists `omnistat_kernel_*`:** *Kernel Trace* in [reference/domain.md](reference/domain.md), before comparing kernels or drawing conclusions from collective kernel time.
 - **`stats.rccl` is non-null:** *RCCL Communication* in [reference/domain.md](reference/domain.md), before drawing any conclusion about communication.
 - **Metric names, units and labels:** [reference/metrics.md](reference/metrics.md).
 
@@ -465,18 +462,18 @@ When presenting analysis results:
 2. **Be concise** -- summarize statistics, don't dump tables of numbers
 3. **Quantify claims** -- always cite the metric, value, and context (e.g., "GPU utilization averaged 23% across all 64 GPUs, with node abc123 at 8% mean (p5=2%, p95=15%)")
 4. **Flag severity** -- use the health check severity levels (critical/warning/info/ok)
-5. **Separate observations from interpretations** -- "VRAM usage varies from 5% to 95% across GPUs" is an observation; "there is a memory imbalance problem" is an interpretation. Present observations first; interpretations should be labeled as hypotheses unless confirmed by additional evidence
+5. **Separate observations from interpretations** -- "VRAM usage varies from 5% to 95% across GPUs" is an observation; "there is a memory imbalance problem" is an interpretation. Present observations first; interpretations should be labeled as hypotheses unless confirmed by additional evidence. For each hypothesis, name the evidence, missing from this data, that would confirm or refute it (application logs or settings, a baseline run, a collector that was off or not exported). The Findings Summary and the reply to the user keep the same labels as the detailed analysis
 6. **Do not name the workload unless you know it** -- if the user hasn't told you what application is running, do not guess. Describe the behavior patterns you observe without attributing them to a specific application or algorithm
 7. **Omit inconclusive analysis** -- if iteration detection produces confusing or inconsistent results, omit it from the report rather than presenting misleading data. Note that iteration analysis was attempted and was inconclusive, and explain why
 8. **Include query resolution and resolution gap** -- always state the step/resolution used for queries in the Detailed Findings and Analysis section (e.g., "Query step: 15s, Sampling interval: 0.01s"). When the query step is much coarser than the sampling interval, explicitly note the resolution gap and which findings may be affected (especially peaks and high-percentile values)
 9. **Include a consolidated Analysis Metadata table** -- end the report with a single `Field | Value` table (titled **Analysis Metadata**) that merges the metadata fields (Database, Report generated) with the tracking stats (number of turns, total queries, total query time, subcommands used, query resolution, sampling interval). There should be exactly one such table in the document
-10. **Save to scratch dir** -- write the final report to the scratch directory for reference
+10. **Save the report** -- write it where the user asked; if no location was given, save it in the scratch directory
 
 ### Document Structure (self-contained)
 
 The analysis is a **single self-contained document** so a reader needs nothing else. Order the sections as follows:
 
-1. **Findings Summary.** A short executive summary at the very top — lead with what is unusual or noteworthy (guideline 1). Render it as a single uniform bullet list of **at most 5 items**, each a short, scannable sentence (one observation per bullet; avoid long multi-clause sentences). **Do not** add a separate "Health status: OK" lead line above the list; instead fold health in as the **first bullet** (e.g. "**Health is clean** — no RAS errors, no thermal throttling, complete data collection"; from a CSV export, which carries no RAS data, name only what was checked: "**No health problems flagged** — no thermal throttling, complete data collection; RAS data not in the export"). When the job has health issues, that first bullet states them and is usually the most important finding. Keep it brief — full detail lives in the Detailed Findings and Analysis section below.
+1. **Findings Summary.** A short executive summary at the very top — lead with what is unusual or noteworthy (guideline 1). Render it as a single uniform bullet list of **at most 5 items**, each a short, scannable sentence (one observation per bullet; avoid long multi-clause sentences). **Do not** add a separate "Health status: OK" lead line above the list; instead fold health in as the **first bullet**, naming only the checks the data supports ("**No health problems flagged** — no RAS errors, no GPU at 90 °C or above, complete data collection", writing "no RAS errors" only after reading the counters as described under *Hardware health*; when `db info` lists no `rocm_ras_*`, as in every CSV export, end with "RAS counters not collected" instead; an empty `indicators` list does not show that RAS was checked). When the job has health issues, that first bullet states them and is usually the most important finding. Keep it brief — full detail lives in the Detailed Findings and Analysis section below.
 2. **Detailed Findings and Analysis.** The heart of the omnistat-job-analysis value-add — observations, hypotheses (clearly labeled), cross-metric reasoning, comparative analysis, and conclusions. This is where interpretation belongs: dispersion (CV), distribution shape, per-node/per-GPU outliers, and what they imply. Include the query resolution / resolution-gap note here (guideline 8): state the step/resolution used and, when the query step is much coarser than the sampling interval, which findings may be affected.
 3. **Analysis Metadata** at the very end (guideline 9). This is the **single consolidated metadata + tracking table** for the whole document. Render it as one `Field | Value` table containing: Database; Report generated; Number of turns; Total queries; Total query time; Subcommands used; Query resolution; Sampling interval.
 

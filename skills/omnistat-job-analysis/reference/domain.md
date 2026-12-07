@@ -1,8 +1,8 @@
 # Domain reference
 
-Interpretation guidance for the parts of the `omnistat-inspect` output that need more than the workflow itself: RAS errors, hardware counters, and RCCL communication.
+Interpretation guidance for the parts of the `omnistat-inspect` output that need more than the workflow itself: RAS errors, hardware counters, kernel traces, and RCCL communication.
 
-**Contents:** RAS Error Interpretation · Hardware Counters · RCCL Communication
+**Contents:** RAS Error Interpretation · Hardware Counters · Kernel Trace · RCCL Communication
 
 ## RAS Error Interpretation
 
@@ -24,7 +24,7 @@ If `omnistat_hardware_counter` metrics are present, the `stats` subcommand disco
 omnistat-inspect --tsdb-url $TSDB_URL --cache-dir $SCRATCH/cache job JOBID stats > $SCRATCH/stats_JOBID.json
 ```
 
-Hardware counters are **cumulative** — values grow monotonically within a session. The delta represents total work done during the job. `stats` computes this per GCD (`(instance, card)`) over the full job range, using reset-aware **`increase()`** summation (server-side on the TSDB; despike + client-side `increase()` on CSV), which tolerates isolated spurious zero readings (`100, 0, 100`). It emits totals, two rates, observed spans, a `monotonic` flag, per-series counts, and architecture-specific FLOPS for every counter present.
+Hardware counters are **cumulative** — values grow monotonically within a session. The delta represents total work done during the job. `stats` computes this per GCD (`(instance, card)`) over the full job range, using reset-aware **`increase()`** summation (server-side on the TSDB; despike + client-side `increase()` on CSV), which tolerates isolated spurious zero readings (`100, 0, 100`). It emits totals, two rates, observed spans, a `monotonic` flag, per-series counts, and FLOPS for the vector F16/F32/F64 and matrix BF16/F16/F32/F64 counters present (FP8 and FP6/FP4 are not converted; the architecture profile gives their formulas).
 
 **Time-multiplexed counters.** Totals and FLOPS assume cumulative counters. When the profiler rotates through counter sets (more counters than hardware slots), each counter restarts at every set change, possibly every sample. Its series then stays bounded (e.g. `50, 50, 60, 60, 55, 55`) instead of growing, like a rate, and the `increase()`-based totals (including the default `stats` output) do not apply to it. If a counter's totals/FLOPS look implausible (e.g. far above the architecture's per-GCD peak), check `num_series` and the shape of the raw `omnistat_hardware_counter` series. A bounded, non-monotonic series indicates multiplexing; report that a total is not available for that counter.
 
@@ -54,6 +54,13 @@ both backends via `timeseries --metric omnistat_hardware_counter --label name=<C
 
 Consult the GPU architecture profile (this skill's `gpus/` directory) for platform-specific counter names, FLOPS formulas, per-GCD peaks, and bandwidth interpretation.
 
+## Kernel Trace
+
+`stats.kernels.top` lists the kernels with the most GPU time (`kernel`, `total_duration_ns`, `dispatches`, `mean_duration_ns`). Its `variance` block compares each top kernel's mean duration per dispatch across nodes, card slots and GPUs (`reduction: "ratio"`); a `by_gpu` entry, present only when the spread clears `cv_threshold`, names the GPU where the kernel ran slowest (`max`) and fastest (`min`).
+
+- **Collective kernels include waiting.** A collective kernel (e.g. `ncclDevKernel_*`, `dda…AllReduce…`) cannot finish until every rank of its communicator reaches the same call, so its time includes waiting for the slowest rank. When every GPU runs the same collectives and one GPU computes slower, that GPU has the longest compute kernels and the shortest collective kernels. A large share of time in collective kernels therefore does not by itself show that the network limits the job. When the collective kernel's `by_gpu` `min` and a compute kernel's `by_gpu` `max` name the same GPU, that GPU likely computes slower than its peers; confirm with its power in `stats.variance.by_gpu` (present when its spread clears the threshold) and its clock with `timeseries --metric rocm_sclk_clock_mhz --node HOST --card N` (clock has no per-GPU variance entry). If neither kernel entry exists, rerun `stats` with `--cv-threshold 0.02`.
+- **Compare jobs by mean duration per dispatch.** Dispatch counts and total times grow with how long the job ran and how much of it was traced, so between jobs compare a kernel's `mean_duration_ns`; a difference in counts or totals alone does not show that a kernel got slower.
+
 ## RCCL Communication
 
 `stats.rccl` carries the RCCL calls the job made. It is `null` when nothing was
@@ -75,7 +82,10 @@ groups, splits), a spread can reflect that alone; compare per-GCD
 `omnistat_rccl_comm_created_count` with the `query` subcommand before naming a
 late rank. This entry appears only in `by_gpu`. Pair it with the activation stagger in
 `health.data_collection` to separate "one rank started late" from "one rank was
-slow to reach the collective".
+slow to reach the collective". A late rank may be slow for the
+whole job: before calling it a start-up delay, check the same GPU's power in
+`stats.variance.by_gpu`, its clock with `timeseries`, and its kernels (*Kernel
+Trace* above).
 
 Entries named `collective_calls` (each carrying a `collective` field) show which
 GCDs do different communication work, not load imbalance. Collectives such as

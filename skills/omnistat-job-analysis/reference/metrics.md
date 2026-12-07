@@ -19,6 +19,7 @@ Every series carries an `instance` label (the node). Metrics in **GPU Metric** t
 | `rocm_version_info`               | GPU model and versioning information for GPU driver and VBIOS. Labels: `driver_ver`, `vbios`, `type`, `serial`. |
 | `rocm_utilization_percentage`     | GPU utilization (%). |
 | `rocm_vram_used_percentage`       | Memory utilization (%). |
+| `rocm_vram_busy_percentage`       | Memory controller activity (%): an activity level, not a share of peak HBM bandwidth. |
 | `rocm_vram_total_bytes`           | Total GPU memory (bytes). |
 | `rocm_average_socket_power_watts` | Average socket power (W). |
 | `rocm_energy_joules`              | Cumulative energy consumption (J). Data is accumulated since last GPU driver load. |

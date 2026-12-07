@@ -62,7 +62,7 @@ Every tier includes basic telemetry. Counters, RCCL tracing and kernel tracing a
 | First look at a distributed application | Basic + RCCL at full scale, then narrow (section 5) |
 
 - RCCL and kernel tracing are separate dials: turn on only the stream the question needs. Kernel tracing records every kernel; scope it by which processes load the library, the node count and the run length.
-- Try a new profile or tier on the real application, on one node with a short `APP_LIMIT`, before scaling. The exporter checks the counter profile at startup and does not start with an invalid one, so a profile problem shows up as a missing exporter (`exporter.log` gives the reason).
+- Try a new profile or tier on a short one-node run of the real application before scaling: shorten it through the application's own options, with an `APP_LIMIT` above its runtime. The exporter checks the counter profile at startup and does not start with an invalid one, so a profile problem shows up as a missing exporter (`exporter.log` gives the reason).
 
 ## 2. Write the job script
 
@@ -129,7 +129,7 @@ summary() {  # after omnistat-query, before --stopserver: a short summary, and t
     "app_exit=$APP_RC app_window=$(date -u -d "@$T_APP0" +%FT%TZ)/$(date -u -d "@$T_APP1" +%FT%TZ) run=$RUN_DIR db=$DB" | tee -a "$SLURM_SUBMIT_DIR/omnistat-passes.txt"
 }
 
-# ---- Start: from the batch script itself, never inside srun ----
+# ---- Start: on the job's first node, from the shell that runs this whole script (not a short srun step) ----
 T0=$(date +%s); omnistat-usermode --start --interval "$INTERVAL" > omnistat-start.log 2>&1; cat omnistat-start.log
 grep -q "User mode data collectors: SUCCESS" omnistat-start.log ||   # keep the node-local launch logs, which end with the job
   timeout 120 srun -l -N "$SLURM_JOB_NUM_NODES" --ntasks-per-node=1 bash -c 'tail -n 30 /tmp/omnistat_launch_*_try*.log' > launch-logs.txt 2>&1
@@ -157,7 +157,8 @@ for i in $(seq 60); do pgrep -u "$USER" -f "storageDataPath=$DB" > /dev/null || 
 Rules the template encodes. Do not undo them when adapting it:
 
 - **Teardown order is `--stopexporters`, then `omnistat-query` and `summary`, then `--stopserver`.** `--stopexporters` triggers each node's final push, so an earlier query misses data; a query after `--stopserver` fails with a connection error. Both failures exit 1, so judge the query by its report text (section 3), not its exit code. Give each `omnistat-usermode` call exactly one action flag.
-- **No sleep is needed between the application and `--stopexporters`.** The tracer posts its last batch when each process exits, and `srun` returns only after every task has exited. If you start the application in the background, `wait` for it first. Processes that are killed (by `timeout`, a signal or `_exit`) lose their last unsent batch, so `APP_LIMIT` is a safety net, not a way to shorten a measurement.
+- **`--start`, the query and `--stopserver` run on the job's first node, from the shell that runs the whole script.** VictoriaMetrics starts on the node that runs `--start` and every exporter pushes to it; one started inside a short `srun` step ends with that step. A batch script runs there. So does an `salloc` shell on sites that start it on the first compute node (`LaunchParameters=use_interactive_step`, as on Lux). Before running the template in an `salloc` shell, check that `hostname -s` equals the first name in `scontrol show hostnames "$SLURM_JOB_NODELIST"`: if it does, the template works unchanged there; otherwise submit it with `sbatch`.
+- **No sleep is needed between the application and `--stopexporters`.** The tracer posts its last batch when each process exits, and `srun` returns only after every task has exited. If you start the application in the background, `wait` for it first. Processes that are killed (by `timeout`, a signal or `_exit`) lose their last unsent batch. At every tier, counters and basic telemetry included, `APP_LIMIT` is a safety net, not a way to shorten a measurement: a run that reaches it exits 124 or 137 and fails the Application check (section 3), even if its data covers a usable window.
 - **`ROCP_TOOL_LIBRARIES` goes only into the application's environment**, never Omnistat's, and it is not `LD_PRELOAD`. The template builds it colon-separated and colon-terminated (`count.so:trace.so:`), because ROCProfiler-SDK ignores whatever follows the last colon. For the same reason, never build it as `${ROCP_TOOL_LIBRARIES}:...`: with the variable unset, that gives `:lib.so`, which loads nothing. If the site's SLURM defaults to `--export=NONE`, add `--export=ALL` to the application's `srun`.
 - **Omnistat runs in the run directory, the application in the submit directory.** The template changes to `$RUN_DIR` before `--start`, so `exporter.log` and the failed-hosts files land there. Every node's exporter appends to that one `exporter.log`, so put the run directory on a parallel filesystem (Lustre, GPFS): on NFS, writes from different nodes to one file can overwrite each other. Meanwhile, and the application's subshell changes back to `$SLURM_SUBMIT_DIR`.
 - **One run directory and one database per job.** Concurrent jobs in one directory clobber `exporter.log` and collide on the database lock. VictoriaMetrics' port 9090 and the exporter port are fixed, so never share a node with another Omnistat run, and never start an analysis VictoriaMetrics on a node where a job runs: `--stopserver` stops every VictoriaMetrics of yours on that node.
@@ -170,6 +171,8 @@ For counters, pick a profile that exists in the copied config and fits the GPU c
 ## 3. Read the result
 
 After the job, check the collection from the job output (`slurm-<jobid>.out`) and the run directory. The launcher's exit status does not cover the exporters, the tool libraries or trace delivery; this checklist does. A pass is valid when every item that applies to its tier matches. Each run prints one block of `summary:` lines and leaves a `summary.txt` in its run directory (`run1/` for run 1 of a restart). A run without them did not reach its query, so it is not validated.
+
+**Only the database is left** (no job output or run directory): serve it as in Hand-off, or use the URL already serving it, then review the collection with omnistat-job-report (`omnistat-inspect --tsdb-url <url> --cache-dir <dir> job <jobid> report`), not with the template's `promq` or other raw queries: without the job's time range they look only at the recent past and come back empty for an older job, which does not mean the database is empty. `health.data_collection` gives reporting against expected nodes, the activation and deactivation stagger, and how many nodes have gaps, but not which: write `omnistat-inspect ... job <jobid> timeseries --metric rocm_utilization_percentage` to a file and compare each `labels.instance`'s first and last `timestamps` entries (a late start, an early stop) and its largest step between entries (a gap). In `health.health.indicators`, `push_exceeded` means a push on `worst_instance` took `worst_max_push` s, longer than `push_interval`; that node's sampling waited for it, which leaves a gap. `stats` gives the job's means, to judge whether the data is otherwise usable. A gap is missing data, not an idle GPU. If the review shows missing nodes, gaps or push delays, fix the job script as in section 2.
 
 ```bash
 R=<run directory>                                                  # run= in the job's omnistat-passes.txt line
@@ -202,7 +205,7 @@ N, G, P and L are the expected counts from section 2. `none` in the summary mean
 | Trace delivery (`RCCL` or `KERNEL`) | `trace-log.*` | at least one `trace summary` line; the lossy-summaries command prints nothing (every `a/b` pair equal); the problem-messages command prints nothing (no `disabled`, `failed`, `lost`, `invalid` or `could not`) | wrong port, missing exporter, HTTP 403, version mismatch, RCCL not traceable |
 | Trace series (`RCCL` or `KERNEL`) | summary | `nodes with RCCL series` / `nodes with kernel series` = L, `late records: 0` | no series on a node: that node's `trace-log.*` files; late records: `--interval` above 5 s, a raised `OMNISTAT_TRACE_MAX_INTERVAL`, clock skew |
 
-Append the result to the run's line in `omnistat-passes.txt`: `checklist=pass`, or the checks that missed. On a miss, find the cause in [reference/troubleshooting.md](reference/troubleshooting.md), fix it, and rerun on one node with a short `APP_LIMIT` before rerunning the full pass. Do not hand the database on, or plan the next pass from it, until every check matches.
+Append the result to the run's line in `omnistat-passes.txt`: `checklist=pass`, or the checks that missed. On a miss, find the cause in [reference/troubleshooting.md](reference/troubleshooting.md), fix it, and repeat it on a short one-node run (section 1) before rerunning the full pass. Do not hand the database on, or plan the next pass from it, until every check matches.
 
 ## 4. Scale and sampling
 
@@ -224,7 +227,7 @@ In a debugging or optimization loop, pass N's findings decide pass N+1's collect
 | Which kernels dominate, or which regressed | + kernel trace, narrowed |
 | Compute or memory efficiency | + counters with the matching FLOPS or HBM profile |
 | One suspect node or GPU, or hardware errors | Basic with `enable_ras_ecc = True`, pinned to the suspect nodes (`#SBATCH -w <nodes>`) |
-| A checklist item missed | The same tier on 1 node with a short `APP_LIMIT`, after the fix |
+| A checklist item missed | The same tier on a short one-node run (section 1), after the fix |
 
 Narrowing levers, combinable:
 
@@ -233,7 +236,7 @@ Narrowing levers, combinable:
 - **One tracer:** RCCL or kernel, not both. The other switch stays `False`, and the template sets its `OMNISTAT_TRACE_DISABLE_*` to 1.
 - **Fewer ranks:** keep the job at scale but load the libraries into only some processes, with a launch wrapper ([reference/tracing.md](reference/tracing.md#narrowing)); the checklist then expects P and L of that wrapper.
 
-**Counters accumulate for the whole exporter session.** Trace counts, and hardware counters in `constant` and `gpu-id` profiles, keep adding up across every `srun` between `--start` and `--stopexporters`, with no label to separate runs. Default to one pass per job. To run several in one job, either analyse per-run deltas over each run's window (`T_APP0`/`T_APP1`), never totals, or restart the exporters between runs. VictoriaMetrics keeps running and sees a counter reset, and the tier can change in between. Insert this between the first application subshell and the teardown:
+**Counters accumulate for the whole exporter session.** Trace counts, and hardware counters in `constant` and `gpu-id` profiles, keep adding up across every `srun` between `--start` and `--stopexporters`, with no label to separate runs. Default to one pass per job. To run several in one job, either analyse per-run deltas over each run's window (`T_APP0`/`T_APP1`), never totals, or restart the exporters between runs. VictoriaMetrics keeps running and sees a counter reset, and the tier can change in between. Size every run as if it were the only one: an `APP_LIMIT` that covers its whole runtime (with the runtime unknown, the user's walltime minus 5 min, never a share of it), and a job walltime of all the runs' `APP_LIMIT`s plus 5 min per run for teardown. Insert this between the first application subshell and the teardown:
 
 ```bash
 # Run 1 is done: stop its exporters, then query, summarize and record it while VictoriaMetrics still runs.
@@ -255,6 +258,18 @@ omnistat-usermode --startexporters --interval "$INTERVAL" --pushinterval 1 > omn
 ## Hand-off
 
 Tell the user: the database path (`db=` in `omnistat-passes.txt`), job ID, tier and counter profile, interval, application window and exit status, and the checklist result. Add the question the pass was meant to answer to its line in `omnistat-passes.txt`; the next pass and the analysis both need it. Keep the database on shared storage and pass the whole directory on. Next steps: **omnistat-job-report** for a factual snapshot of the job, **omnistat-job-analysis** to find out why it behaved as it did; their findings choose the next pass.
+
+When the user will run the report themselves, give the commands, not only the skill name. `--stopserver` stopped the job's VictoriaMetrics, so first serve the database in the background on a free port. Take `victoria_binary` from the run's `omnistat.cfg` or, with no run directory, from the site config ([reference/sites.md](reference/sites.md)) or the binary installed as in [reference/install.md](reference/install.md#victoriametrics); it is usually not on `PATH`.
+
+```bash
+nohup <victoria_binary> -storageDataPath=<db> -httpListenAddr=:<port> -retentionPeriod=100y -search.maxPointsPerTimeseries=90000 > victoria.log 2>&1 &
+echo $! > victoria.pid
+# once http://localhost:<port> answers (details: omnistat-job-report's reference/database.md):
+omnistat-inspect --tsdb-url http://localhost:<port> --cache-dir <scratch dir> job <jobid> report > report.json
+kill $(cat victoria.pid)
+# no server: the job's CSV export, which has no GPU type, job metadata, RAS, RCCL or push-health data and no HBM temperature
+omnistat-inspect --csv-dir <run dir>/csv --cache-dir <scratch dir> job <jobid> report > report.json
+```
 
 ## References
 

@@ -109,7 +109,7 @@ The exporter does not start (exit 4, reason in `exporter.log`) if the profile ha
 - A counter the GPU does not support (`ERROR: Unsupported counter: X`). Names are checked when the exporter starts on a compute node, so test a new profile in a short job.
 - A legacy `metrics` option in a profile that has no `counters`.
 
-Hardware limits decide how counters split into sets. The Lux config notes that MI355X samples at most 8 SQ counters at once and that each TCP block has 4 counter registers; TCC (L2) counters can join TCP counters. Keep each set within these limits, and validate a new profile on one node with a short `APP_LIMIT` before a real run.
+Hardware limits decide how counters split into sets. The Lux config notes that MI355X samples at most 8 SQ counters at once and that each TCP block has 4 counter registers; TCC (L2) counters can join TCP counters. Keep each set within these limits, and validate a new profile on a short one-node run (shortened through the application's own options, not `APP_LIMIT`) before a real run.
 
 ## Troubleshooting
 

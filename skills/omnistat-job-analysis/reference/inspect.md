@@ -33,7 +33,7 @@ omnistat-inspect --tsdb-url $TSDB_URL --cache-dir $SCRATCH/cache job JOBID info
 
 # Later: query/timeseries reuse the snapshot — no re-scan, correct default step
 omnistat-inspect --tsdb-url $TSDB_URL --cache-dir $SCRATCH/cache job JOBID \
-  query --promql 'avg(rocm_utilization_percentage{$job, $jobstep})'
+  query --promql 'avg(rocm_utilization_percentage * on (instance) group_left() (max by (instance) (rmsjob_info{$job,$jobstep})))'
 ```
 
 Because the rehydrated snapshot restores the discovered **sampling interval**,
@@ -78,7 +78,7 @@ CSV mode parses the export on the first call and caches the parsed series for la
 An export holds a subset of the database, so some sections come back empty or `null` because their data was not exported. Report those as not available, never as clean:
 - **One job per export.** CSV mode analyzes the whole export as the requested job, without filtering by job ID, so export each job to its own directory. `db info` lists jobs only when the export includes `rmsjob_info`, which it usually does not.
 - **Included:** GPU utilization, memory used, temperature, clocks and power; host, network, vendor power and figure-of-merit data; and xGMI, hardware-counter and kernel-trace data when collected.
-- **Not included:** GPU type (`rocm_version_info`, so `overview.gpu_type` is empty and no architecture profile can be selected), HBM temperature, RAS and RCCL data (so the RAS health checks and `stats.rccl` are empty), job metadata (user, partition, GPU count, annotations), and `omnistat_info`. Without `omnistat_info` the Omnistat version is unknown, the push-health checks do not run, and the sampling interval is inferred from sample spacing.
+- **Not included:** GPU type (`rocm_version_info`, so `overview.gpu_type` is empty and no architecture profile can be selected), HBM temperature, RAS and RCCL data (so the RAS health checks and `stats.rccl` are empty), job metadata (user, partition, GPU count, annotations), and `omnistat_info`. Without `omnistat_info` the Omnistat version is unknown, the push-health checks do not run, and the sampling interval is inferred from sample spacing. RAS counters are in the database only if the run collected them (every shipped config sets `enable_ras_ecc = False`), so to record them next time name `enable_ras_ecc = True` as well as keeping the database.
 - **Resolution:** samples are at the `omnistat-query --interval` used for the export (default 30 s), often coarser than collection, so peaks between samples are not captured. Prefer TSDB mode when the database is available.
 
 On a TSDB, the `db info` subcommand verifies database connectivity and reports all available jobs with their time ranges, node counts, users, and partitions, plus the full list of available metrics. Use this output to select a job ID and confirm you are looking at the right database.
@@ -121,7 +121,7 @@ avg by (marker) (
   * on (instance) group_left(jobid,marker)
     rmsjob_info{$job}
   * on (jobid) group_left(marker)
-    count by (jobid,marker) (rmsjob_annotations{$job} > 0)
+    group by (jobid,marker) (rmsjob_annotations{$job} > 0)
 )
 ```
 
@@ -149,7 +149,7 @@ omnistat-inspect --tsdb-url $TSDB_URL --cache-dir $SCRATCH/cache job JOBID times
 over time** — FLOPS, HBM bandwidth, and L1/L2 cache hit rate — are computed via the
 `query` subcommand using the ready-to-run PromQL documented in the architecture
 profile in this skill's `gpus/` directory (`gpus/mi250x.md`, `gpus/mi300x.md`, `gpus/mi355x.md`); the formulas are arch-specific (e.g.
-MI300X includes F8/F6F4 matrix precisions, MI250X does not). This derived-over-time
+MI300X adds F8, MI355X F8 and F6F4, MI250X neither). This derived-over-time
 path is **TSDB-only** (CSV exports have no PromQL engine).
 
 For ad-hoc investigation, use the `query` subcommand with raw PromQL:
@@ -182,7 +182,7 @@ This pattern:
 3. Multiplies (`*`) with the target metric, joining on the `instance` label
 4. This effectively filters the metric to only the nodes and time range where the job was running
 
-The `omnistat-inspect` tool applies this join automatically in all subcommands.
+Every subcommand except `query` applies this join itself. In `query`, `$job` only becomes `jobid="JOBID"`, which matches `rmsjob_*` series alone, so write the join into the PromQL.
 
 ### Step Selection
 
