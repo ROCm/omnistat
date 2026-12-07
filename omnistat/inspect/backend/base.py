@@ -41,6 +41,8 @@ from abc import ABC, abstractmethod
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 
+import numpy as np
+
 from omnistat.inspect import compute
 from omnistat.inspect.helpers import auto_step as _auto_step_helper
 
@@ -234,6 +236,23 @@ class DataSource(ABC):
         """
         results = self.job_query(metric, self.auto_step(), literal_filters=literal_filters, regex_filters=regex_filters)
         return compute.per_key_increase(results, key_labels)
+
+    def stats_query(self, metric: str, step: float) -> list[dict]:
+        """:meth:`job_query` for statistics, which must read each sample once and leave gaps empty."""
+        return self.job_query(metric, step)
+
+    def job_sample_times(self) -> dict[str, np.ndarray]:
+        """Each node's raw sample times in the window (epoch seconds), its series (job steps) merged.
+
+        Of the job's ``rmsjob_info``, else of a GPU or CPU utilization gauge.
+        """
+        for metric in ("rmsjob_info", "rocm_utilization_percentage", "omnistat_host_cpu_aggregate_core_utilization"):
+            times: dict[str, list[float]] = {}
+            for r in self.job_query(metric, self.auto_step()):
+                times.setdefault(r["metric"].get("instance", "unknown"), []).extend(float(t) for t, _ in r["values"])
+            if times:
+                return {node: np.unique(ts) for node, ts in times.items()}
+        return {}
 
     # -- Trace counters (kernel and RCCL tracing) ---------------------------
 

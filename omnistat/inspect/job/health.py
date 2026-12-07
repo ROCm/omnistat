@@ -49,10 +49,15 @@ class Health(Module):
     # ------------------------------------------------------------------
 
     def _data_collection(self) -> dict:
-        step = self.ds.auto_step()
-        results = self._fetch_per_node_timestamps(step)
+        """Per-node first and last raw sample, and gaps.
 
-        if not results:
+        A gap is a spacing above three times the expected one: the step, or the
+        median spacing across nodes when longer (data without an interval
+        label, or ``--interval`` below the real one).
+        """
+        times = self._try(self.ds.job_sample_times)
+
+        if not times:
             return {
                 "reporting_nodes": 0,
                 "expected_nodes": self._expected_nodes(),
@@ -63,49 +68,22 @@ class Health(Module):
                 "total_gaps": 0,
             }
 
-        first_ts: list[float] = []
-        last_ts: list[float] = []
-        durations: list[float] = []
-        nodes: set[str] = set()
-        nodes_with_gaps = 0
-        total_gaps = 0
-
-        for r in results:
-            host = r.get("metric", {}).get("instance", "unknown")
-            nodes.add(host)
-            ts = sorted({float(v[0]) for v in r.get("values", [])})
-            if not ts:
-                continue
-            first_ts.append(ts[0])
-            last_ts.append(ts[-1])
-            durations.append(ts[-1] - ts[0])
-            gaps = self._gaps(ts, step)
-            if gaps:
-                nodes_with_gaps += 1
-                total_gaps += len(gaps)
+        first_ts = [float(ts[0]) for ts in times.values()]
+        last_ts = [float(ts[-1]) for ts in times.values()]
+        diffs = [np.diff(ts) for ts in times.values()]
+        spacings = np.concatenate(diffs)
+        expected = max(self.ds.auto_step(), float(np.median(spacings)) if spacings.size else 0.0)
+        gaps = [int(np.count_nonzero(d > 3 * expected)) for d in diffs]
 
         return {
-            "reporting_nodes": len(nodes),
+            "reporting_nodes": len(times),
             "expected_nodes": self._expected_nodes(),
-            "activation_stagger_seconds": round(max(first_ts) - min(first_ts), 2) if first_ts else None,
-            "deactivation_stagger_seconds": round(max(last_ts) - min(last_ts), 2) if last_ts else None,
-            "reporting_duration_per_node_seconds": self._stats(durations) if durations else None,
-            "nodes_with_gaps": nodes_with_gaps,
-            "total_gaps": total_gaps,
+            "activation_stagger_seconds": round(max(first_ts) - min(first_ts), 2),
+            "deactivation_stagger_seconds": round(max(last_ts) - min(last_ts), 2),
+            "reporting_duration_per_node_seconds": self._stats([b - a for a, b in zip(first_ts, last_ts)]),
+            "nodes_with_gaps": int(np.count_nonzero(gaps)),
+            "total_gaps": sum(gaps),
         }
-
-    def _fetch_per_node_timestamps(self, step: float) -> list[dict]:
-        results = self._try(self.ds.job_query, "rmsjob_info", step, join=False)
-        if results and any(r.get("values") for r in results):
-            return results
-        for metric in (
-            "rocm_utilization_percentage",
-            "omnistat_host_cpu_aggregate_core_utilization",
-        ):
-            results = self._try(self.ds.job_query, metric, step)
-            if results:
-                return results
-        return []
 
     def _expected_nodes(self) -> int | None:
         if self.ds.nodes_label:
@@ -114,14 +92,6 @@ class Health(Module):
             except (ValueError, TypeError):
                 pass
         return len(self.ds.hosts) or None
-
-    @staticmethod
-    def _gaps(timestamps: list[float], expected_step: float) -> list[float]:
-        if len(timestamps) < 2:
-            return []
-        diffs = np.diff(np.asarray(timestamps))
-        threshold = expected_step * 3
-        return [float(d) for d in diffs if d > threshold]
 
     @staticmethod
     def _stats(values: list[float]) -> dict:

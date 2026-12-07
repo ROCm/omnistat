@@ -685,7 +685,7 @@ def test_query_request():
     """Range queries go out to the millisecond and uncached; requests time out and are not resent after it."""
     calls = []
 
-    def get(url, params, timeout):
+    def get(url, params, timeout, stream=False):
         calls.append((dict(params), timeout))
         data = {"result": []} if url.endswith("/query_range") else ["n1"]
         return SimpleNamespace(ok=True, json=lambda: {"data": data})
@@ -710,6 +710,23 @@ def test_long_job_step(given, step):
     ds.start_time = datetime.fromtimestamp(1700000000, tz=timezone.utc)
     ds.end_time = ds.start_time + timedelta(seconds=VM_MAX_POINTS)
     assert ds.auto_step() == step
+
+
+def test_long_job_sample_times_read_the_grid():
+    """A job with more samples per node than a range query returns reads the grid, not the raw export."""
+    urls = []
+
+    def get(url, params, timeout, stream=False):
+        urls.append(url)
+        return SimpleNamespace(ok=True, json=lambda: {"data": {"result": []}})
+
+    ds = TsdbDataSource("http://tsdb.invalid")
+    ds._session.get = get
+    ds.jobid, ds.sampling_interval = "7", 1.0
+    ds.start_time = datetime.fromtimestamp(1700000000, tz=timezone.utc)
+    ds.end_time = ds.start_time + timedelta(seconds=VM_MAX_POINTS + 1)
+    assert ds.job_sample_times() == {}
+    assert urls and not any(u.endswith("/export") for u in urls)
 
 
 # ---------------------------------------------------------------------------
@@ -1404,11 +1421,6 @@ class TestHealth:
         assert "ras" in categories
         ras = next(i for i in indicators if i["category"] == "ras")
         assert ras["delta"] == 5
-
-    def test_gaps(self):
-        """_gaps flags diffs above 3x the expected step; <2 samples -> none."""
-        assert Health._gaps([0, 10, 20, 100], 10) == [80.0]
-        assert Health._gaps([0], 10) == []
 
     def test_stats(self):
         """_stats reduces a list to rounded mean/min/max."""

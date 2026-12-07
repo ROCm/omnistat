@@ -62,12 +62,16 @@ def import_series(series):
 
 
 def node_series(jobid, host, times, interval=1):
-    """One node's job record and collector info, a GPU gauge, a network and a hardware counter, at ``times``."""
+    """One node's job record and collector info, a GPU gauge, a network and a hardware counter, at ``times``.
+
+    ``interval=None`` leaves out the interval label, as system-mode collectors do.
+    """
     job = {"instance": host, "jobid": jobid, "jobstep": "-1", "user": "u", "partition": "p"}
     ones, counts = [(t, 1) for t in times], [(t, i) for i, t in enumerate(times)]
+    info = {"instance": host, "version": "t", **({"interval_secs": str(interval)} if interval else {})}
     return [
         ("rmsjob_info", job, ones),
-        ("omnistat_info", {"instance": host, "interval_secs": str(interval), "version": "t"}, ones),
+        ("omnistat_info", info, ones),
         ("rocm_utilization_percentage", {"instance": host, "card": "0"}, [(t, 90) for t in times]),
         ("omnistat_network_rx_bytes", {"instance": host, "device_class": "net", "interface": "eth0"}, counts),
         ("omnistat_hardware_counter", {"instance": host, "card": "0", "name": "GRBM_COUNT"}, counts),
@@ -235,3 +239,38 @@ def test_annotations_and_fom():
     assert info["annotations"] == ["b-early", "a-late"]
     entry = {"name": "tput", "instance": host, "min": 50, "max": 162, "last": 50, "num_points": 64}
     assert info["figure_of_merit"] == [entry]
+
+
+@pytest.mark.parametrize("interval, label", [(1, 1), (10, None)])
+def test_data_collection(interval, label):
+    """Staggers and gaps come from the raw sample times; a job step change is no gap and no second node."""
+    jobid, t0 = new_jobid(), int(time.time()) - 7200 + 0.25
+    a = [t0 + i * interval for i in range(97)]
+    # Node b samples 1.3 s after node a and three samples longer, with holes: spacings of 3, 5 and 9 intervals.
+    b = [t0 + 1.3 + i * interval for i in range(100) if not (19 < i < 22 or 39 < i < 44 or 59 < i < 68)]
+    series = node_series(jobid, f"a-{jobid}", a, label) + node_series(jobid, f"b-{jobid}", b, label)
+    name, job, ones = series[0]  # node a's job step changes halfway
+    series[0:1] = [(name, job, ones[:50]), (name, {**job, "jobstep": "1"}, ones[50:])]
+    import_series(series)
+
+    ds = TsdbDataSource(URL)
+    assert ds.discover_job(jobid)
+    dc = Health(ds)._data_collection()
+    assert (dc["activation_stagger_seconds"], dc["deactivation_stagger_seconds"]) == (1.3, 3 * interval + 1.3)
+    assert (dc["reporting_nodes"], dc["nodes_with_gaps"], dc["total_gaps"]) == (2, 1, 2)
+
+
+def test_gauge_each_sample_once():
+    """Gauge statistics read each sample once, stamped apart from the job record, and leave an 8 s hole empty."""
+    jobid, host = new_jobid(), f"node-{new_jobid()}"
+    times = [int(time.time()) - 7200 + 0.25 + i for i in range(121) if not 50 < i < 59]
+    series = node_series(jobid, host, times, None)
+    name, labels, _ = series[2]  # the GPU gauge: 100 % at the sample before the hole, 0 % otherwise
+    series[2] = (name, labels, [(t + 0.6, 100 * (t == times[50])) for t in times])
+    import_series(series)
+
+    ds = TsdbDataSource(URL)
+    assert ds.discover_job(jobid)
+    gauge = next(g for g in Stats(ds).get()["gauges"] if g["name"] == name)
+    assert (gauge["n"], gauge["mean"]) == (len(times), round(100 / len(times), 4))
+    assert ds.agg_by_label(name, "instance", ds.auto_step()) == {host: pytest.approx(100 / len(times))}

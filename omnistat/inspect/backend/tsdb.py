@@ -30,10 +30,12 @@ Range-queries a Prometheus-compatible endpoint. :meth:`job_query` accepts
 
 from __future__ import annotations
 
+import json
 import math
 import time
 from datetime import datetime, timedelta, timezone
 
+import numpy as np
 import requests
 from requests.adapters import HTTPAdapter
 from urllib3.util.retry import Retry
@@ -94,12 +96,12 @@ class TsdbDataSource(DataSource):
     # Low-level query helpers
     # ------------------------------------------------------------------
 
-    def _get(self, path: str, params):
-        """The ``data`` of a TSDB API response."""
-        resp = self._session.get(self.url + path, params=params, timeout=QUERY_TIMEOUT)
+    def _get(self, path: str, params, stream: bool = False):
+        """The ``data`` of a TSDB API response, or the streamed response."""
+        resp = self._session.get(self.url + path, params=params, timeout=QUERY_TIMEOUT, stream=stream)
         if not resp.ok:
             raise RuntimeError(f"{path}: HTTP {resp.status_code}: {resp.text[:500]}")
-        return resp.json()["data"]
+        return resp if stream else resp.json()["data"]
 
     def _query_range(self, promql: str, start, end, step) -> list[dict]:
         # To the millisecond: whole seconds drop a last sample whose fraction is
@@ -152,12 +154,16 @@ class TsdbDataSource(DataSource):
         literal_filters: dict[str, str] | None = None,
         regex_filters: dict[str, str] | None = None,
         join: bool = True,
+        lookback: float | None = None,
     ) -> str:
         matchers = _matchers(literal_filters, regex_filters)
         selector = metric
         if matchers:
             selector = f"{metric}{{{matchers}}}"
         if join:
+            if lookback:
+                # Each grid point reads the last sample within ``lookback``; the join keeps its default.
+                selector = f"default_rollup({selector}[{round(lookback * 1000)}ms])"
             join_expr = f"max by (instance) ({self._job_selector()})"
             return f"{selector} * on (instance) group_left() ({join_expr})"
         inner = f'jobid="{self.jobid}", jobstep=~".*"'
@@ -188,6 +194,35 @@ class TsdbDataSource(DataSource):
         job_start, job_end = self._job_window(step)
         return self._query_range(promql, start or job_start, end or job_end, step)
 
+    def stats_query(self, metric, step):
+        """Each grid point reads the last sample within one step: gaps stay empty and each sample counts once."""
+        return self._query_range(self._scoped_selector(metric, lookback=step), *self._job_window(step), step)
+
+    def job_sample_times(self):
+        """Exported (``/api/v1/export``): each ``rmsjob_info`` sample to the millisecond, with no grid.
+
+        Jobs with more samples per node than a range query returns read the grid instead, as range queries do.
+        """
+        if self.job_duration / (self.sampling_interval or 1.0) > VM_MAX_POINTS:
+            return super().job_sample_times()
+        selector = self._job_selector()
+        params = {
+            "match[]": selector,
+            "start": f"{self.start_time.timestamp():.3f}",
+            "end": f"{self.end_time.timestamp():.3f}",
+        }
+        t0, points, times = time.monotonic(), 0, {}
+        with self._get("/api/v1/export", params, stream=True) as resp:
+            for line in resp.iter_lines(chunk_size=1 << 20):
+                row = json.loads(line)
+                values = np.array(row["values"], dtype=float)
+                ms = np.array(row["timestamps"], dtype=float)[~np.isnan(values)]  # stale markers are NaN
+                if ms.size:
+                    points += ms.size
+                    times.setdefault(row["metric"].get("instance", "unknown"), []).append(ms)
+        self.ledger.record(f"export {selector}", "raw", time.monotonic() - t0, points)
+        return {node: np.unique(np.concatenate(parts)) / 1000 for node, parts in times.items()}
+
     def label_values(self, label, metric=None, match_filters=None, start=None, end=None):
         params = []
         if metric or match_filters:
@@ -215,12 +250,8 @@ class TsdbDataSource(DataSource):
         return data
 
     def agg_by_label(self, metric, label, step, literal_filters=None, regex_filters=None):
-        matchers = _matchers(literal_filters, regex_filters)
-        selector = metric
-        if matchers:
-            selector = f"{metric}{{{matchers}}}"
-        join_expr = f"max by (instance) ({self._job_selector()})"
-        promql = f"avg by ({label}) ({selector} * on (instance) group_left() ({join_expr}))"
+        # For statistics, as stats_query.
+        promql = f"avg by ({label}) ({self._scoped_selector(metric, literal_filters, regex_filters, lookback=step)})"
         results = self._query_range(promql, *self._job_window(step), step)
         out: dict[str, float] = {}
         for r in results:

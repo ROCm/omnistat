@@ -235,8 +235,8 @@ class Module:
             yield r.get("metric", {}), values
 
     def _fetch_series(self, name, step):
-        """job_query + drop-zero filter for DROP_ZERO_SERIES_METRICS."""
-        results = self.ds.job_query(name, step)
+        """stats_query + drop-zero filter for DROP_ZERO_SERIES_METRICS."""
+        results = self.ds.stats_query(name, step)
         if name in DROP_ZERO_SERIES_METRICS:
             results = compute.filter_zero_series(results)
         return results
