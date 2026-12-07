@@ -1201,6 +1201,16 @@ class TestJobStats:
         assert row["monotonic"] is True
         assert hw["flops"] and hw["flops"][0]["kind"] == "vector"
 
+    def test_units(self, job_ds, tmp_path):
+        """FETCH_SIZE totals are KiB, in the rows and the variance; other hardware counters count."""
+        labels = {"metric": "omnistat_hardware_counter", "instance": "node1", "name": "FETCH_SIZE"}
+        _write_csv(tmp_path / "fetch.csv", [{**labels, "card": c} for c in "01"], [0, 230], [[0, 100], [0, 300]])
+        ds = CsvDataSource(str(tmp_path))
+        assert ds.discover_job("job1")
+        hw = Stats(ds).build()["hardware_counters"]
+        assert {r["counter"]: r["unit"] for r in hw["rows"]} == {"FETCH_SIZE": "KiB", "SQ_INSTS_VALU_ADD_F32": "count"}
+        assert [e["unit"] for e in hw["variance"]["by_gpu"] if e["counter"] == "FETCH_SIZE"] == ["KiB"]
+
     def test_temperature_variance(self, job_ds):
         """A spatially divergent temperature yields a by_gpu variance entry."""
         variance = Stats(job_ds).build()["variance"]

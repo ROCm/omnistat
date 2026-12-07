@@ -111,7 +111,7 @@ GAUGE_LIST: tuple[Metric, ...] = (
     Metric("GPU", "HBM Temperature", "rocm_temperature_memory_celsius", "°C"),
     Metric("GPU", "xGMI read rate", "rocm_xgmi_total_read_kilobytes", "KiB/s"),
     Metric("GPU", "xGMI write rate", "rocm_xgmi_total_write_kilobytes", "KiB/s"),
-    Metric("Host", "CPU utilization", "omnistat_host_cpu_aggregate_core_utilization", "%"),
+    Metric("Host", "CPU busy cores", "omnistat_host_cpu_aggregate_core_utilization", "cores"),
     Metric("Host", "Memory available", "omnistat_host_mem_available_bytes", "bytes"),
     Metric("Network", "RX rate", "omnistat_network_rx_bytes", "B/s"),
     Metric("Network", "TX rate", "omnistat_network_tx_bytes", "B/s"),
@@ -156,6 +156,10 @@ COUNTER_METRICS: frozenset[str] = frozenset(
         "rocm_xgmi_total_write_kilobytes",
     }
 )
+
+# Units of hardware counter totals other than counts: rocprofiler-sdk derives
+# FETCH_SIZE and WRITE_SIZE as bytes / 1024.
+HARDWARE_COUNTER_UNITS: dict[str, str] = {"FETCH_SIZE": "KiB", "WRITE_SIZE": "KiB"}
 
 # Metrics for which series that are exactly 0 throughout the job are filtered
 # out of EVERY statistical computation (gauge mean/CV, per-node means,

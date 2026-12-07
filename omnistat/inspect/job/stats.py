@@ -156,6 +156,7 @@ class Stats(Module):
                 {
                     "counter": name,
                     "total": round(total, 6),
+                    "unit": constants.HARDWARE_COUNTER_UNITS.get(name, "count"),
                     "active_rate": round(active_rate, 6),
                     "effective_rate": round(effective_rate, 6),
                     "observed_span_seconds": round(active_duration, 4),
@@ -187,7 +188,8 @@ class Stats(Module):
         by_node, by_gpu_id, by_gpu = [], [], []
         for name in sorted(by_counter):
             per_gpu = by_counter[name]
-            meta = {"source": "GPU", "label": name, "name": name, "unit": "count"}
+            unit = constants.HARDWARE_COUNTER_UNITS.get(name, "count")
+            meta = {"source": "GPU", "label": name, "name": name, "unit": unit}
             extra = {"counter": name}
 
             entry = self._variance_entry(name, ("instance", "card"), per_gpu, meta=meta, extra=extra, reduction="total")
