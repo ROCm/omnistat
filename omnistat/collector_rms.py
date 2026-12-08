@@ -67,6 +67,7 @@ class RMSJob(Collector):
         self.__annotationsCached = {}
 
         self.__annotationsEnabled = config["omnistat.collectors.rms"].getboolean("enable_annotations", False)
+        self.__mode = config["omnistat.internal"]["mode"]
 
         self.__rmsJobMode = config["omnistat.collectors.rms"].get("job_detection_mode", "file-based")
         self.__rmsJobFile = config["omnistat.collectors.rms"].get("job_detection_file", "/tmp/omni_rmsjobinfo")
@@ -183,12 +184,13 @@ class RMSJob(Collector):
         labels = ["jobid", "user", "partition", "nodes", "batchflag", "jobstep", "type"]
         self.__RMSMetrics["info"] = Gauge(self.__prefix + "info", "RMS job details", labels)
 
-        # device identity of the GPUs held by the job, which the card labels on
-        # device metrics cannot give since they are relative to each process
-        self.__kfdIdMapping = utils.card_to_kfd_id_mapping()
-        self.__RMSMetrics["gpu_info"] = Gauge(
-            self.__prefix + "gpu_info", "GPUs allocated to the job", ["jobid", "card", "kfd_id"]
-        )
+        # device identity of the GPUs monitored for the job, which the card labels
+        # on device metrics cannot give since they are relative to each process
+        if self.__mode == "user":
+            self.__kfdIdMapping = utils.card_to_kfd_id_mapping()
+            self.__RMSMetrics["gpu_info"] = Gauge(
+                self.__prefix + "gpu_info", "GPUs monitored for the job", ["jobid", "card", "kfd_id"]
+            )
 
         # metric to support user annotations
         self.__RMSMetrics["annotations"] = Gauge(
@@ -202,7 +204,8 @@ class RMSJob(Collector):
         """Update registered metrics of interest"""
 
         self.__RMSMetrics["info"].clear()
-        self.__RMSMetrics["gpu_info"].clear()
+        if "gpu_info" in self.__RMSMetrics:
+            self.__RMSMetrics["gpu_info"].clear()
         self.__RMSMetrics["annotations"].clear()
         jobEnabled = False
 
