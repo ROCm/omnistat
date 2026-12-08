@@ -352,9 +352,9 @@ class Standalone:
                     if fomData:
                         with fomLock:
                             for entry in fomData:
-                                entry = '%s{instance="%s",name="%s"} %s %i' % (
+                                entry = '%s{%s,name="%s"} %s %i' % (
                                     "omnistat_fom",
-                                    self.__hostname,
+                                    self.__labelDefaults,
                                     entry["name"],
                                     entry["value"],
                                     entry["timestamp_msecs"],
@@ -387,9 +387,9 @@ class Standalone:
         if fomData:
             with fomLock:
                 for entry in fomData:
-                    entry = '%s{instance="%s",name="%s"} %s %i' % (
+                    entry = '%s{%s,name="%s"} %s %i' % (
                         "omnistat_fom",
-                        self.__hostname,
+                        self.__labelDefaults,
                         entry["name"],
                         entry["value"],
                         entry["timestamp_msecs"],

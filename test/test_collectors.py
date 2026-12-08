@@ -48,66 +48,66 @@ requires_counters = pytest.mark.skipif(
 # fmt: off
 SMI_METRICS = [
     {"name":"rocm_num_gpus",                                "validate":">=1",                "labels":None},
-    {"name":"rocm_version_info",                            "validate":"==1.0",              "labels":["card","driver_ver","serial","type"]},
-    {"name":"rocm_temperature_celsius",                     "validate":">=10",               "labels":["card","location"]},
-    {"name":"rocm_temperature_memory_celsius",              "validate":">=10",               "labels":["card","location"]},
-    {"name":"rocm_average_socket_power_watts",              "validate":">=10",               "labels":["card"],         "hardware":["Instinct"]},
-    {"name":"rocm_average_socket_power_watts",              "validate":">0",                 "labels":["card"],         "hardware":["Radeon"]},
-    {"name":"rocm_sclk_clock_mhz",                          "validate":">=90" ,              "labels":["card"],         "hardware":["Instinct"]},
-    {"name":"rocm_mclk_clock_mhz",                          "validate":">=90",               "labels":["card"],         "hardware":["Instinct"], "skip_hardware":["MI4"]},
-    {"name":"rocm_mclk_clock_mhz",                          "validate":">=0",                "labels":["card"],         "hardware":["Radeon"]},
-    {"name":"rocm_vram_total_bytes",                        "validate":">1073741824",        "labels":["card"]},
-    {"name":"rocm_vram_used_percentage",                    "validate":">=0",                "labels":["card"]},
-    {"name":"rocm_vram_busy_percentage",                    "validate":">=0.0",              "labels":["card"]},
-    {"name":"rocm_utilization_percentage",                  "validate":">=0.0",              "labels":["card"]},
+    {"name":"rocm_version_info",                            "validate":"==1.0",              "labels":["card","kfd_id","driver_ver","serial","type"]},
+    {"name":"rocm_temperature_celsius",                     "validate":">=10",               "labels":["card","kfd_id","location"]},
+    {"name":"rocm_temperature_memory_celsius",              "validate":">=10",               "labels":["card","kfd_id","location"]},
+    {"name":"rocm_average_socket_power_watts",              "validate":">=10",               "labels":["card","kfd_id"],         "hardware":["Instinct"]},
+    {"name":"rocm_average_socket_power_watts",              "validate":">0",                 "labels":["card","kfd_id"],         "hardware":["Radeon"]},
+    {"name":"rocm_sclk_clock_mhz",                          "validate":">=90" ,              "labels":["card","kfd_id"],         "hardware":["Instinct"]},
+    {"name":"rocm_mclk_clock_mhz",                          "validate":">=90",               "labels":["card","kfd_id"],         "hardware":["Instinct"], "skip_hardware":["MI4"]},
+    {"name":"rocm_mclk_clock_mhz",                          "validate":">=0",                "labels":["card","kfd_id"],         "hardware":["Radeon"]},
+    {"name":"rocm_vram_total_bytes",                        "validate":">1073741824",        "labels":["card","kfd_id"]},
+    {"name":"rocm_vram_used_percentage",                    "validate":">=0",                "labels":["card","kfd_id"]},
+    {"name":"rocm_vram_busy_percentage",                    "validate":">=0.0",              "labels":["card","kfd_id"]},
+    {"name":"rocm_utilization_percentage",                  "validate":">=0.0",              "labels":["card","kfd_id"]},
 ]
 
 # Optional energy accumulator, unsupported on MI3XX and RDNA with rocm_smi.
 ENERGY_ROCMSMI_METRICS = [
-    {"name":"rocm_energy_joules",                           "validate":">10",                "labels":["card"],         "hardware":["MI2"]},
+    {"name":"rocm_energy_joules",                           "validate":">10",                "labels":["card","kfd_id"],         "hardware":["MI2"]},
 ]
 
 # Optional energy accumulator, unsupported on RDNA with amd_smi.
 ENERGY_AMDSMI_METRICS = [
-    {"name":"rocm_energy_joules",                           "validate":">10",                "labels":["card"],         "hardware":["Instinct"]},
+    {"name":"rocm_energy_joules",                           "validate":">10",                "labels":["card","kfd_id"],         "hardware":["Instinct"]},
 ]
 
 POWER_CAP_METRICS = [
-    {"name":"rocm_power_cap_watts",                         "validate":">0",                 "labels":["card"]},
+    {"name":"rocm_power_cap_watts",                         "validate":">0",                 "labels":["card","kfd_id"]},
 ]
 
 RAS_METRICS = [
-    {"name": "rocm_ras_umc_correctable_count",              "validate": ">=0",               "labels": ["card"],        "skip_hardware":["MI4"], "skip_host":["borg","frontier","tuolumne"]},
-    {"name": "rocm_ras_sdma_correctable_count",             "validate": ">=0",               "labels": ["card"],        "skip_hardware":["MI4"]},
-    {"name": "rocm_ras_gfx_correctable_count",              "validate": ">=0",               "labels": ["card"],        "skip_hardware":["MI4"]},
-    {"name": "rocm_ras_mmhub_correctable_count",            "validate": ">=0",               "labels": ["card"],        "skip_hardware":["MI4"]},
-    {"name": "rocm_ras_pcie_bif_correctable_count",         "validate": ">=0",               "labels": ["card"],        "hardware":["MI210"]},
-    {"name": "rocm_ras_hdp_correctable_count",              "validate": ">=0",               "labels": ["card"],        "hardware":["MI210"]},
-    {"name": "rocm_ras_umc_uncorrectable_count",            "validate": ">=0",               "labels": ["card"],        "skip_hardware":["MI4"], "skip_host":["borg","frontier","tuolumne"]},
-    {"name": "rocm_ras_sdma_uncorrectable_count",           "validate": ">=0",               "labels": ["card"],        "skip_hardware":["MI4"]},
-    {"name": "rocm_ras_gfx_uncorrectable_count",            "validate": ">=0",               "labels": ["card"],        "skip_hardware":["MI4"]},
-    {"name": "rocm_ras_mmhub_uncorrectable_count",          "validate": ">=0",               "labels": ["card"],        "skip_hardware":["MI4"]},
-    {"name": "rocm_ras_pcie_bif_uncorrectable_count",       "validate": ">=0",               "labels": ["card"],        "hardware":["MI210"]},
-    {"name": "rocm_ras_hdp_uncorrectable_count",            "validate": ">=0",               "labels": ["card"],        "hardware":["MI210"]},
+    {"name": "rocm_ras_umc_correctable_count",              "validate": ">=0",               "labels": ["card","kfd_id"],        "skip_hardware":["MI4"], "skip_host":["borg","frontier","tuolumne"]},
+    {"name": "rocm_ras_sdma_correctable_count",             "validate": ">=0",               "labels": ["card","kfd_id"],        "skip_hardware":["MI4"]},
+    {"name": "rocm_ras_gfx_correctable_count",              "validate": ">=0",               "labels": ["card","kfd_id"],        "skip_hardware":["MI4"]},
+    {"name": "rocm_ras_mmhub_correctable_count",            "validate": ">=0",               "labels": ["card","kfd_id"],        "skip_hardware":["MI4"]},
+    {"name": "rocm_ras_pcie_bif_correctable_count",         "validate": ">=0",               "labels": ["card","kfd_id"],        "hardware":["MI210"]},
+    {"name": "rocm_ras_hdp_correctable_count",              "validate": ">=0",               "labels": ["card","kfd_id"],        "hardware":["MI210"]},
+    {"name": "rocm_ras_umc_uncorrectable_count",            "validate": ">=0",               "labels": ["card","kfd_id"],        "skip_hardware":["MI4"], "skip_host":["borg","frontier","tuolumne"]},
+    {"name": "rocm_ras_sdma_uncorrectable_count",           "validate": ">=0",               "labels": ["card","kfd_id"],        "skip_hardware":["MI4"]},
+    {"name": "rocm_ras_gfx_uncorrectable_count",            "validate": ">=0",               "labels": ["card","kfd_id"],        "skip_hardware":["MI4"]},
+    {"name": "rocm_ras_mmhub_uncorrectable_count",          "validate": ">=0",               "labels": ["card","kfd_id"],        "skip_hardware":["MI4"]},
+    {"name": "rocm_ras_pcie_bif_uncorrectable_count",       "validate": ">=0",               "labels": ["card","kfd_id"],        "hardware":["MI210"]},
+    {"name": "rocm_ras_hdp_uncorrectable_count",            "validate": ">=0",               "labels": ["card","kfd_id"],        "hardware":["MI210"]},
 ]
 
 # Deferred counts are only reported by amd_smi.
 RAS_DEFERRED_METRICS = [
-    {"name": "rocm_ras_umc_deferred_count",                 "validate": ">=0",               "labels": ["card"],        "skip_hardware":["MI4"], "skip_host":["borg","frontier","tuolumne"]},
-    {"name": "rocm_ras_sdma_deferred_count",                "validate": ">=0",               "labels": ["card"],        "skip_hardware":["MI4"]},
-    {"name": "rocm_ras_gfx_deferred_count",                 "validate": ">=0",               "labels": ["card"],        "skip_hardware":["MI4"]},
-    {"name": "rocm_ras_mmhub_deferred_count",               "validate": ">=0",               "labels": ["card"],        "skip_hardware":["MI4"]},
-    {"name": "rocm_ras_pcie_bif_deferred_count",            "validate": ">=0",               "labels": ["card"],        "hardware":["MI210"]},
-    {"name": "rocm_ras_hdp_deferred_count",                 "validate": ">=0",               "labels": ["card"],        "hardware":["MI210"]},
+    {"name": "rocm_ras_umc_deferred_count",                 "validate": ">=0",               "labels": ["card","kfd_id"],        "skip_hardware":["MI4"], "skip_host":["borg","frontier","tuolumne"]},
+    {"name": "rocm_ras_sdma_deferred_count",                "validate": ">=0",               "labels": ["card","kfd_id"],        "skip_hardware":["MI4"]},
+    {"name": "rocm_ras_gfx_deferred_count",                 "validate": ">=0",               "labels": ["card","kfd_id"],        "skip_hardware":["MI4"]},
+    {"name": "rocm_ras_mmhub_deferred_count",               "validate": ">=0",               "labels": ["card","kfd_id"],        "skip_hardware":["MI4"]},
+    {"name": "rocm_ras_pcie_bif_deferred_count",            "validate": ">=0",               "labels": ["card","kfd_id"],        "hardware":["MI210"]},
+    {"name": "rocm_ras_hdp_deferred_count",                 "validate": ">=0",               "labels": ["card","kfd_id"],        "hardware":["MI210"]},
 ]
 
 OCCUPANCY_METRICS = [
-    {"name": "rocm_num_compute_units",                      "validate": ">=48",              "labels": ["card"]},
-    {"name": "rocm_compute_unit_occupancy",                 "validate": ">=0",               "labels": ["card"]},
+    {"name": "rocm_num_compute_units",                      "validate": ">=48",              "labels": ["card","kfd_id"]},
+    {"name": "rocm_compute_unit_occupancy",                 "validate": ">=0",               "labels": ["card","kfd_id"]},
 ]
 
 EVENTS_METRICS = [
-    {"name": "rocm_throttle_events",                        "validate": ">=0",               "labels": ["card"]},
+    {"name": "rocm_throttle_events",                        "validate": ">=0",               "labels": ["card","kfd_id"]},
 ]
 
 cores = os.cpu_count()

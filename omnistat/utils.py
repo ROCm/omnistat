@@ -107,31 +107,6 @@ def get_amdsmi_module():
     return _amdsmi_module
 
 
-def convert_bdf_to_gpuid(bdf_string):
-    """
-    Converts BDF text string in hex format to a GPU location id in the form written by kfd driver
-    into /sys/class/kfd/kfd/topology/nodes/<node>/properties
-
-    Args:
-        bdf_string (string): bdf string for GPU (domain:bus:device.func)
-
-    Returns:
-        int: location_id
-    """
-
-    domain = int(bdf_string.split(":")[0], 16)
-    # strip leading domain
-    bdf = bdf_string.split(":")[1:]
-    # cull out bus, device, and function as ints
-    bus = int(bdf[0], 16)
-    dev_func = bdf[1].split(".")
-    device = int(dev_func[0], 16)
-    function = int(dev_func[1], 16)
-    # assemble id per kfd driver
-    location_id = (bus << 8) | function
-    return location_id
-
-
 def pass_through_indexing(numGpus):
     """returns a pass through GPU indexingwith 0:0, 1:1, etc.  Intended for use in cases where
     exact mapping cannot be ascertained by reading sysfs topology files.
@@ -142,27 +117,25 @@ def pass_through_indexing(numGpus):
     return gpu_index_mapping
 
 
-def gpu_index_mapping_based_on_guids(guidMapping, expectedNumGPUs):
-    """Generate a mapping between kfd gpu_id  (SMI lib) to those of HIP_VISIBLE_DEVICES. Intended for
-    use with metric labeling to identify devices based on HIP_VISIBLE_DEVICES indexing.
+def card_to_kfd_id_mapping():
+    """Map card label to KFD gpu_id, based on sysfs topology ordering. Card
+    labels are positions in this ordering, so a device is identified by the
+    entry under its own label.
 
-    Args:
-        guidMapping (dict): maps kfd indices to gpu_ids
-        expectedNumGPUs (int): number of GPUs detected locally
+    Returns an empty mapping when the topology cannot be read, leaving devices
+    unidentified rather than mislabeled.
 
     Returns:
-        dict: maps kfd indices to HIP_VISIBLE_DEVICES indices
+        dict: maps card labels to KFD gpu_ids
     """
+    kfdIds = {}
     kfd_nodes = "/sys/class/kfd/kfd/topology/nodes"
     logging.info("GPU topology indexing: Scanning devices from %s" % kfd_nodes)
     if not os.path.isdir(kfd_nodes):
         logging.warning("--> directory not found")
-        return pass_through_indexing(expectedNumGPUs)
+        return {}
 
     devices = os.listdir(kfd_nodes)
-    numNonGPUs = 0
-    numGPUs = 0
-    tmpMapping = {}
     for id in range(len(devices)):
         file = os.path.join(kfd_nodes, str(id), "gpu_id")
         logging.debug("--> reading contents of %s" % file)
@@ -176,81 +149,40 @@ def gpu_index_mapping_based_on_guids(guidMapping, expectedNumGPUs):
                 continue
 
             if guid == 0:
-                numNonGPUs += 1
                 logging.debug("--> ...ignoring CPU device")
             else:
-                tmpMapping[guid] = numGPUs
-                numGPUs += 1
+                kfdIds[str(len(kfdIds))] = guid
         else:
             logging.warning("Unable to access expected file (%s)" % file)
-            return pass_through_indexing(expectedNumGPUs)
+            return {}
 
-    if numGPUs != expectedNumGPUs:
-        logging.warning("--> did not detect expected number of GPUs in sysfs (%i vs %i)" % (numGPUs, expectedNumGPUs))
-        return pass_through_indexing(expectedNumGPUs)
-
-    gpuMappingOrder = {}
-
-    for gpuIndex, id in guidMapping.items():
-        if id in tmpMapping:
-            gpuMappingOrder[gpuIndex] = str(tmpMapping[id])
-        else:
-            logging.warning("--> unable to resolve gpu location_id=%s" % id)
-            return pass_through_indexing(expectedNumGPUs)
-
-    logging.info("--> Mapping: %s" % gpuMappingOrder)
-    return gpuMappingOrder
+    return kfdIds
 
 
-def gpu_index_mapping_based_on_bdfs(bdfMapping, expectedNumGPUs):
-    """Generate a mapping between kfd gpu indexing (SMI lib) to those of HIP_VISIBLE_DEVICES. Intended for
+def gpu_index_mapping_based_on_guids(guidMapping, expectedNumGPUs):
+    """Generate a mapping between kfd gpu_id  (SMI lib) to those of HIP_VISIBLE_DEVICES. Intended for
     use with metric labeling to identify devices based on HIP_VISIBLE_DEVICES indexing.
 
     Args:
-        bdfMapping (dict): maps kfd indices to location ids derived from bdf strings
+        guidMapping (dict): maps kfd indices to gpu_ids
         expectedNumGPUs (int): number of GPUs detected locally
 
     Returns:
         dict: maps kfd indices to HIP_VISIBLE_DEVICES indices
     """
-    kfd_nodes = "/sys/class/kfd/kfd/topology/nodes"
-    logging.info("GPU topology indexing: Scanning devices from %s" % kfd_nodes)
-    if not os.path.isdir(kfd_nodes):
-        logging.warning("--> directory not found")
-        return pass_through_indexing(expectedNumGPUs)
+    cardByKfdId = {guid: card for card, guid in card_to_kfd_id_mapping().items()}
 
-    devices = os.listdir(kfd_nodes)
-    numNonGPUs = 0
-    numGPUs = 0
-    tmpMapping = {}
-    for id in range(len(devices)):
-        file = os.path.join(kfd_nodes, str(id), "properties")
-        logging.debug("--> reading contents of %s" % file)
-        if os.path.isfile(file):
-            properties = {}
-            with open(file) as f:
-                for line in f:
-                    key, value = line.strip().split(" ")
-                    if key == "location_id":
-                        location_id = int(value)
-            if location_id == 0:
-                numNonGPUs += 1
-                logging.debug("--> ...ignoring CPU device")
-            else:
-                tmpMapping[location_id] = numGPUs
-                numGPUs += 1
-        else:
-            logging.warning("Unable to access expected file (%s)" % file)
-            return pass_through_indexing(expectedNumGPUs)
-
-    if numGPUs != expectedNumGPUs:
-        logging.warning("--> did not detect expected number of GPUs in sysfs (%i vs %i)" % (numGPUs, expectedNumGPUs))
+    if len(cardByKfdId) != expectedNumGPUs:
+        logging.warning(
+            "--> did not detect expected number of GPUs in sysfs (%i vs %i)" % (len(cardByKfdId), expectedNumGPUs)
+        )
         return pass_through_indexing(expectedNumGPUs)
 
     gpuMappingOrder = {}
-    for gpuIndex, id in bdfMapping.items():
-        if id in tmpMapping:
-            gpuMappingOrder[gpuIndex] = str(tmpMapping[id])
+
+    for gpuIndex, id in guidMapping.items():
+        if id in cardByKfdId:
+            gpuMappingOrder[gpuIndex] = cardByKfdId[id]
         else:
             logging.warning("--> unable to resolve gpu location_id=%s" % id)
             return pass_through_indexing(expectedNumGPUs)

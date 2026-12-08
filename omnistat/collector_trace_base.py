@@ -40,7 +40,11 @@ kernel buffer watermark fires first and the lag is far smaller.
 import time
 from collections import OrderedDict, defaultdict
 
+from omnistat import utils
 from omnistat.collector_endpoint_base import EndpointCollector
+
+# GPU labels for a record whose KFD ID is not in this node's topology.
+NO_GPU_LABELS = 'card="",kfd_id=""'
 
 
 def _new_pair():
@@ -123,6 +127,13 @@ class BinnedTraceCollector(EndpointCollector):
     def __init__(self, interval: float, window_ms: int = 20_000):
         self._interval_ms = max(1, int(interval * 1_000))
         self._window_ms = window_ms
+
+        # Labels for every GPU on the node, keyed by the KFD ID that
+        # records carry. Built once, since formatting them per series costs
+        # more than the lookup.
+        self._gpu_labels = {
+            kfd_id: f'card="{card}",kfd_id="{kfd_id}"' for card, kfd_id in utils.card_to_kfd_id_mapping().items()
+        }
 
         # GPU timestamps are CLOCK_BOOTTIME; bins are unix milliseconds.
         self._offset_ns = time.time_ns() - time.clock_gettime_ns(time.CLOCK_BOOTTIME)

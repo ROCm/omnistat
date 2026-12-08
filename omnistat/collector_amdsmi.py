@@ -30,16 +30,16 @@ this data collector. This data collector gathers statistics on a per GPU basis a
 exposes metrics with a "rocm" prefix with individual cards denoted by labels. The
 following highlights example metrics:
 
-rocm_vram_total_bytes{card="0"} 3.4342961152e+010
-rocm_temperature_celsius{card="0",location="edge"} 42.0
-rocm_temperature_memory_celsius{card="0",location="hbm_0"} 46.0
-rocm_utilization_percentage{card="0"} 0.0
-rocm_vram_used_percentage{card="0"} 0.0
-rocm_vram_busy_percentage{card="0"} 22.0
-rocm_average_socket_power_watts{card="0"} 35.0
-rocm_energy_joules{card="0"} 2.6181130255356e+07
-rocm_mlck_clock_mhz{card="0"} 1200.0
-rocm_slck_clock_mhz{card="0"} 300.0
+rocm_vram_total_bytes{card="0",kfd_id="28511"} 3.4342961152e+010
+rocm_temperature_celsius{card="0",kfd_id="28511",location="edge"} 42.0
+rocm_temperature_memory_celsius{card="0",kfd_id="28511",location="hbm_0"} 46.0
+rocm_utilization_percentage{card="0",kfd_id="28511"} 0.0
+rocm_vram_used_percentage{card="0",kfd_id="28511"} 0.0
+rocm_vram_busy_percentage{card="0",kfd_id="28511"} 22.0
+rocm_average_socket_power_watts{card="0",kfd_id="28511"} 35.0
+rocm_energy_joules{card="0",kfd_id="28511"} 2.6181130255356e+07
+rocm_mlck_clock_mhz{card="0",kfd_id="28511"} 1200.0
+rocm_slck_clock_mhz{card="0",kfd_id="28511"} 300.0
 """
 
 import configparser
@@ -180,7 +180,7 @@ class AMDSMI(Collector):
         version_metric = Gauge(
             self.__prefix + "version_info",
             "GPU versioning information",
-            labelnames=["card", "driver_ver", "vbios", "type", "serial"],
+            labelnames=["card", "kfd_id", "driver_ver", "vbios", "type", "serial"],
         )
 
         for idx, device in enumerate(self.__devices):
@@ -198,16 +198,21 @@ class AMDSMI(Collector):
             driver_info = smi.amdsmi_get_gpu_driver_info(device)
             gpuDriverVer = driver_info["driver_version"]
 
-            version_metric.labels(card=gpuLabel, driver_ver=gpuDriverVer, vbios=vbios, type=devtype, serial=serial).set(
-                1
-            )
+            version_metric.labels(
+                card=gpuLabel,
+                kfd_id=guidMapping[idx],
+                driver_ver=gpuDriverVer,
+                vbios=vbios,
+                type=devtype,
+                serial=serial,
+            ).set(1)
 
         # Register memory related metrics
         self.__GPUMetrics["vram_total_bytes"] = Gauge(
-            self.__prefix + "vram_total_bytes", "VRAM Memory in Use (%)", labelnames=["card"]
+            self.__prefix + "vram_total_bytes", "VRAM Memory in Use (%)", labelnames=["card", "kfd_id"]
         )
         self.__GPUMetrics["vram_used_percentage"] = Gauge(
-            self.__prefix + "vram_used_percentage", "VRAM Memory in Use (%)", labelnames=["card"]
+            self.__prefix + "vram_used_percentage", "VRAM Memory in Use (%)", labelnames=["card", "kfd_id"]
         )
 
         # Register RAS ECC related metrics
@@ -237,19 +242,19 @@ class AMDSMI(Collector):
                     self.__GPUMetrics[metric] = Gauge(
                         self.__prefix + metric,
                         "number of correctable RAS events for %s block (count)" % key,
-                        labelnames=["card"],
+                        labelnames=["card", "kfd_id"],
                     )
                     metric = "ras_%s_uncorrectable_count" % key
                     self.__GPUMetrics[metric] = Gauge(
                         self.__prefix + metric,
                         "number of uncorrectable RAS events for %s block (count)" % key,
-                        labelnames=["card"],
+                        labelnames=["card", "kfd_id"],
                     )
                     metric = "ras_%s_deferred_count" % key
                     self.__GPUMetrics[metric] = Gauge(
                         self.__prefix + metric,
                         "number of deferred RAS events for %s block (count)" % key,
-                        labelnames=["card"],
+                        labelnames=["card", "kfd_id"],
                     )
                 except:
                     logging.debug("Skipping RAS definition for %s" % block)
@@ -267,7 +272,7 @@ class AMDSMI(Collector):
                 logging.info("--> Using primary temperature location at %s" % self.__temp_location_name)
                 break
         self.__GPUMetrics["temperature_celsius"] = Gauge(
-            self.__prefix + "temperature_celsius", "Temperature (C)", labelnames=["card", "location"]
+            self.__prefix + "temperature_celsius", "Temperature (C)", labelnames=["card", "kfd_id", "location"]
         )
 
         # Cache valid memory temperature location and register with location label
@@ -289,7 +294,9 @@ class AMDSMI(Collector):
 
         if self.__temp_memory_location_index:
             self.__GPUMetrics["temperature_memory_celsius"] = Gauge(
-                self.__prefix + "temperature_memory_celsius", "HBM Temperature (C)", labelnames=["card", "location"]
+                self.__prefix + "temperature_memory_celsius",
+                "HBM Temperature (C)",
+                labelnames=["card", "kfd_id", "location"],
             )
 
         # Define mapping from omnistat metric to amdsmi variable names, incuding units where appropriate
@@ -324,7 +331,7 @@ class AMDSMI(Collector):
             else:
                 logging.info("--> Using mapping %s -> %s " % (desired_metric, found))
                 self.__GPUMetrics[self.__prefix + desired_metric] = Gauge(
-                    self.__prefix + desired_metric, f"{desired_metric}", labelnames=["card", "source"]
+                    self.__prefix + desired_metric, f"{desired_metric}", labelnames=["card", "kfd_id", "source"]
                 )
 
         # Metrics with multiple values: some metrics like vcn_activity return a list of values, one
@@ -355,7 +362,7 @@ class AMDSMI(Collector):
                     logging.info(f"--> Identified {len(xgmi_links)} XGMI {flow} links")
                     self.__sumMetricMapping[target_metric] = (source_metric, xgmi_links)
                     metric_name = self.__prefix + target_metric
-                    self.__GPUMetrics[metric_name] = Gauge(metric_name, target_metric, labelnames=["card"])
+                    self.__GPUMetrics[metric_name] = Gauge(metric_name, target_metric, labelnames=["card", "kfd_id"])
                 else:
                     logging.warning(f"XGMI {flow} metrics disabled due to absence of valid links")
 
@@ -377,7 +384,7 @@ class AMDSMI(Collector):
                 logging.info(f"--> Identified {len(vcn_engines)} VCN engines: {vcn_engines}")
                 self.__avgMetricMapping[target_metric] = (source_metric, vcn_engines)
                 metric_name = self.__prefix + target_metric
-                self.__GPUMetrics[metric_name] = Gauge(metric_name, target_metric, labelnames=["card"])
+                self.__GPUMetrics[metric_name] = Gauge(metric_name, target_metric, labelnames=["card", "kfd_id"])
 
         # Register remaining metrics of interest available from get_gpu_metrics()
         for idx, device in enumerate(self.__devices):
@@ -386,12 +393,12 @@ class AMDSMI(Collector):
                 metric_name = self.__prefix + metric
                 # add Gauge metric only once
                 if metric_name not in self.__GPUMetrics.keys():
-                    self.__GPUMetrics[metric_name] = Gauge(metric_name, f"{metric}", labelnames=["card"])
+                    self.__GPUMetrics[metric_name] = Gauge(metric_name, f"{metric}", labelnames=["card", "kfd_id"])
 
         # Register power capping setting
         if self.__power_cap_monitoring:
             self.__GPUMetrics["power_cap_watts"] = Gauge(
-                self.__prefix + "power_cap_watts", "Max power cap of device (W)", labelnames=["card"]
+                self.__prefix + "power_cap_watts", "Max power cap of device (W)", labelnames=["card", "kfd_id"]
             )
 
         # Register energy metric if available
@@ -402,7 +409,7 @@ class AMDSMI(Collector):
             self.__GPUMetrics["energy_joules"] = Gauge(
                 self.__prefix + "energy_joules",
                 "Cumulative energy consumption (J)",
-                labelnames=["card"],
+                labelnames=["card", "kfd_id"],
             )
             logging.info("--> Energy accumulator available")
         except smi.AmdSmiLibraryException:
@@ -414,10 +421,12 @@ class AMDSMI(Collector):
             counts = count_compute_units(nodeMapping.values())
             self.__num_compute_units = {i: counts[node] for i, node in nodeMapping.items()}
             self.__GPUMetrics["num_compute_units"] = Gauge(
-                self.__prefix + "num_compute_units", "Number of compute units", labelnames=["card"]
+                self.__prefix + "num_compute_units", "Number of compute units", labelnames=["card", "kfd_id"]
             )
             self.__GPUMetrics["compute_unit_occupancy"] = Gauge(
-                self.__prefix + "compute_unit_occupancy", "Compute unit occupancy (# of CUs)", labelnames=["card"]
+                self.__prefix + "compute_unit_occupancy",
+                "Compute unit occupancy (# of CUs)",
+                labelnames=["card", "kfd_id"],
             )
 
         return
@@ -440,46 +449,46 @@ class AMDSMI(Collector):
 
             for metricName, value in simple_metrics.items():
                 metric = self.__GPUMetrics[self.__prefix + metricName]
-                metric.labels(card=cardId).set(value)
+                metric.labels(card=cardId, kfd_id=guid).set(value)
 
             for metricName, value in source_metrics.items():
                 metric = self.__GPUMetrics[self.__prefix + metricName]
                 source = self.__sourceMetricMapping[metricName]
-                metric.labels(card=cardId, source=source).set(value)
+                metric.labels(card=cardId, kfd_id=guid, source=source).set(value)
 
             for metricName, value in sum_metrics.items():
                 metric = self.__GPUMetrics[self.__prefix + metricName]
                 _, value_indices = self.__sumMetricMapping[metricName]
                 values = [value[x] for x in value_indices]
-                metric.labels(card=cardId).set(sum(values))
+                metric.labels(card=cardId, kfd_id=guid).set(sum(values))
 
             for metricName, value in avg_metrics.items():
                 metric = self.__GPUMetrics[self.__prefix + metricName]
                 _, value_indices = self.__avgMetricMapping[metricName]
                 values = [value[x] for x in value_indices]
                 average = sum(values) / len(values)
-                metric.labels(card=cardId).set(average)
+                metric.labels(card=cardId, kfd_id=guid).set(average)
 
             # additional gpu memory-related stats
             device_total_vram = smi.amdsmi_get_gpu_memory_total(device, smi.AmdSmiMemoryType.VRAM)
-            self.__GPUMetrics["vram_total_bytes"].labels(card=cardId).set(device_total_vram)
+            self.__GPUMetrics["vram_total_bytes"].labels(card=cardId, kfd_id=guid).set(device_total_vram)
             vram_used_bytes = smi.amdsmi_get_gpu_memory_usage(device, smi.AmdSmiMemoryType.VRAM)
             percentage = round(100.0 * vram_used_bytes / device_total_vram, 4)
-            self.__GPUMetrics["vram_used_percentage"].labels(card=cardId).set(percentage)
+            self.__GPUMetrics["vram_used_percentage"].labels(card=cardId, kfd_id=guid).set(percentage)
 
             # additional temperature-related stats
             temperature = smi.amdsmi_get_temp_metric(
                 device, self.__temp_location_index, smi.AmdSmiTemperatureMetric.CURRENT
             )
-            self.__GPUMetrics["temperature_celsius"].labels(card=cardId, location=self.__temp_location_name).set(
-                temperature
-            )
+            self.__GPUMetrics["temperature_celsius"].labels(
+                card=cardId, kfd_id=guid, location=self.__temp_location_name
+            ).set(temperature)
             if self.__temp_memory_location_index:
                 hbm_temperature = smi.amdsmi_get_temp_metric(
                     device, self.__temp_memory_location_index, smi.AmdSmiTemperatureMetric.CURRENT
                 )
                 self.__GPUMetrics["temperature_memory_celsius"].labels(
-                    card=cardId, location=self.__temp_memory_location_name
+                    card=cardId, kfd_id=guid, location=self.__temp_memory_location_name
                 ).set(hbm_temperature)
 
             # RAS counts
@@ -487,31 +496,35 @@ class AMDSMI(Collector):
                 for key, block in self.__eccBlocks.items():
                     ecc_error_counts = smi.amdsmi_get_gpu_ecc_count(device, block)
                     metric = "ras_%s_correctable_count" % key
-                    self.__GPUMetrics["ras_%s_correctable_count" % key].labels(card=cardId).set(
+                    self.__GPUMetrics["ras_%s_correctable_count" % key].labels(card=cardId, kfd_id=guid).set(
                         ecc_error_counts["correctable_count"]
                     )
-                    self.__GPUMetrics["ras_%s_uncorrectable_count" % key].labels(card=cardId).set(
+                    self.__GPUMetrics["ras_%s_uncorrectable_count" % key].labels(card=cardId, kfd_id=guid).set(
                         ecc_error_counts["uncorrectable_count"]
                     )
-                    self.__GPUMetrics["ras_%s_deferred_count" % key].labels(card=cardId).set(
+                    self.__GPUMetrics["ras_%s_deferred_count" % key].labels(card=cardId, kfd_id=guid).set(
                         ecc_error_counts["deferred_count"]
                     )
             # power-capping
             if self.__power_cap_monitoring:
                 power_info = smi.amdsmi_get_power_cap_info(device)
-                self.__GPUMetrics["power_cap_watts"].labels(card=cardId).set(power_info["power_cap"] / 1000000)
+                self.__GPUMetrics["power_cap_watts"].labels(card=cardId, kfd_id=guid).set(
+                    power_info["power_cap"] / 1000000
+                )
 
             # cumulative energy [micro Joules, converted to Joules]
             if self.__energy_monitoring:
                 energy_info = smi.amdsmi_get_energy_count(device)
                 energy_uJ = energy_info["energy_accumulator"] * energy_info["counter_resolution"]
-                self.__GPUMetrics["energy_joules"].labels(card=cardId).set(energy_uJ / 1000000.0)
+                self.__GPUMetrics["energy_joules"].labels(card=cardId, kfd_id=guid).set(energy_uJ / 1000000.0)
 
             # CU occupancy
             if self.__cu_occupancy_monitoring:
-                self.__GPUMetrics["num_compute_units"].labels(card=cardId).set(self.__num_compute_units[idx])
+                self.__GPUMetrics["num_compute_units"].labels(card=cardId, kfd_id=guid).set(
+                    self.__num_compute_units[idx]
+                )
 
                 cu_occupancy = get_occupancy(guid)
-                self.__GPUMetrics["compute_unit_occupancy"].labels(card=cardId).set(cu_occupancy)
+                self.__GPUMetrics["compute_unit_occupancy"].labels(card=cardId, kfd_id=guid).set(cu_occupancy)
 
         return

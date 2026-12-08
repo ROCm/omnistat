@@ -40,7 +40,7 @@ def collective_totals(collector):
 
 
 def comm_totals(collector):
-    """(gpu_id, nranks) -> [creates, init_ns]."""
+    """(kfd_id, nranks) -> [creates, init_ns]."""
     return _totals(collector._RcclTrace__comm_ts)
 
 
@@ -58,6 +58,13 @@ INTERVAL_MS = 1000
 FIRST_BIN_S = 2
 FIRST_BIN_MS = 2000
 LABEL_DEFAULTS = 'instance="node.test"'
+
+# Pinned topology scan, so card labels resolve the same way on any host.
+# Records identify their device by KFD ID; the card label comes from the scan.
+KFD0 = 41810
+KFD1 = 41811
+CARD_TO_KFD_ID = {"0": KFD0, "1": KFD1}
+KFD0_LABELS = f'card="0",kfd_id="{KFD0}"'
 
 
 def set_time(mock_time, seconds):
@@ -273,10 +280,10 @@ DURATION_METRIC = "omnistat_kernel_total_duration_ns"
 DROPPED_METRIC = "omnistat_kernel_late_records"
 
 
-def make_dispatch(gpu_id, kernel, end_ns, duration_ns):
+def make_dispatch(kfd_id, kernel, end_ns, duration_ns):
     """Build a dispatch tuple matching __process_dispatches input format:
-    (gpu_id, kernel_name, end_ns, duration_ns)."""
-    return (gpu_id, kernel, end_ns, duration_ns)
+    (kfd_id, kernel_name, end_ns, duration_ns)."""
+    return (kfd_id, kernel, end_ns, duration_ns)
 
 
 def collect_metrics(kernel_collector, flush=True):
@@ -293,7 +300,8 @@ def collect_metrics(kernel_collector, flush=True):
 def kernel_collector(mock_time):
     """KernelTrace instance at t=1s with 1s interval and __offset_ns=0."""
     config = configparser.ConfigParser()
-    return KernelTrace(config, Mock(), INTERVAL_S)
+    with patch("omnistat.collector_trace_base.utils.card_to_kfd_id_mapping", return_value=CARD_TO_KFD_ID):
+        return KernelTrace(config, Mock(), INTERVAL_S)
 
 
 class TestKernelProcess:
@@ -319,7 +327,7 @@ class TestKernelProcess:
     def test_single_dispatch(self, kernel_collector, mock_time):
         """A single dispatch is accumulated and snapshotted into the correct bin."""
         # end_ns at t=2s -> end_bin=3000
-        dispatch = make_dispatch("0", "kernel_a", end_ns=s_to_ns(2), duration_ns=42)
+        dispatch = make_dispatch(KFD0, "kernel_a", end_ns=s_to_ns(2), duration_ns=42)
         kernel_collector._KernelTrace__dispatches.append(dispatch)
 
         set_time(mock_time, 3)
@@ -328,7 +336,7 @@ class TestKernelProcess:
         values = kernel_totals(kernel_collector)
         ts = kernel_collector._KernelTrace__ts.bins
 
-        key = ("0", "kernel_a")
+        key = (KFD0, "kernel_a")
         assert key in values
         assert values[key] == [1, 42]
 
@@ -341,8 +349,8 @@ class TestKernelProcess:
     def test_same_kernel_same_bin(self, kernel_collector, mock_time):
         """Two dispatches of the same kernel in the same bin accumulate."""
         # Both end between t=2s and t=3s -> end_bin=3000
-        d1 = make_dispatch("0", "kernel_a", end_ns=s_to_ns(2.5), duration_ns=30)
-        d2 = make_dispatch("0", "kernel_a", end_ns=s_to_ns(2.8), duration_ns=50)
+        d1 = make_dispatch(KFD0, "kernel_a", end_ns=s_to_ns(2.5), duration_ns=30)
+        d2 = make_dispatch(KFD0, "kernel_a", end_ns=s_to_ns(2.8), duration_ns=50)
         kernel_collector._KernelTrace__dispatches.extend([d1, d2])
 
         set_time(mock_time, 3)
@@ -350,19 +358,19 @@ class TestKernelProcess:
 
         values = kernel_totals(kernel_collector)
         ts = kernel_collector._KernelTrace__ts.bins
-        key = ("0", "kernel_a")
+        key = (KFD0, "kernel_a")
 
         assert values[key] == [2, 80]
         assert ts[3000][key] == [2, 80]
 
     def test_published_values_are_cumulative(self, kernel_collector, mock_time):
         """Bins hold per-bin deltas; published values are cumulative totals."""
-        key = ("0", "kernel_a")
+        key = (KFD0, "kernel_a")
         series = kernel_collector._KernelTrace__ts
 
         for end_s, dur in ((2.5, 40), (3.5, 25)):
             kernel_collector._KernelTrace__dispatches.append(
-                make_dispatch("0", "kernel_a", end_ns=s_to_ns(end_s), duration_ns=dur)
+                make_dispatch(KFD0, "kernel_a", end_ns=s_to_ns(end_s), duration_ns=dur)
             )
             set_time(mock_time, int(end_s) + 1)
             kernel_collector._KernelTrace__process()
@@ -384,10 +392,10 @@ class TestKernelProcess:
     def test_multiple_kernels_multiple_gpus(self, kernel_collector, mock_time):
         """4 dispatches across 2 GPUs and 2 kernels all go into the same bin."""
         dispatches = [
-            make_dispatch("0", "kernel_a", end_ns=s_to_ns(2.1), duration_ns=11),
-            make_dispatch("0", "kernel_b", end_ns=s_to_ns(2.2), duration_ns=22),
-            make_dispatch("1", "kernel_a", end_ns=s_to_ns(2.3), duration_ns=33),
-            make_dispatch("1", "kernel_b", end_ns=s_to_ns(2.4), duration_ns=44),
+            make_dispatch(KFD0, "kernel_a", end_ns=s_to_ns(2.1), duration_ns=11),
+            make_dispatch(KFD0, "kernel_b", end_ns=s_to_ns(2.2), duration_ns=22),
+            make_dispatch(KFD1, "kernel_a", end_ns=s_to_ns(2.3), duration_ns=33),
+            make_dispatch(KFD1, "kernel_b", end_ns=s_to_ns(2.4), duration_ns=44),
         ]
         kernel_collector._KernelTrace__dispatches.extend(dispatches)
 
@@ -399,20 +407,20 @@ class TestKernelProcess:
 
         assert len(values) == 4
         assert len(ts[3000]) == 4
-        assert values[("0", "kernel_a")] == [1, 11]
-        assert values[("1", "kernel_b")] == [1, 44]
+        assert values[(KFD0, "kernel_a")] == [1, 11]
+        assert values[(KFD1, "kernel_b")] == [1, 44]
 
     def test_assigned_to_past_bin(self, kernel_collector, mock_time):
         """A dispatch with an old end timestamp goes into its correct past bin."""
         # Current time t=4s (last_bin=5000). Dispatch end at t=1.5s -> end_bin=2000 (past).
-        dispatch = make_dispatch("0", "kernel_a", end_ns=s_to_ns(1.5), duration_ns=15)
+        dispatch = make_dispatch(KFD0, "kernel_a", end_ns=s_to_ns(1.5), duration_ns=15)
         kernel_collector._KernelTrace__dispatches.append(dispatch)
 
         set_time(mock_time, 4)
         kernel_collector._KernelTrace__process()
 
         ts = kernel_collector._KernelTrace__ts.bins
-        key = ("0", "kernel_a")
+        key = (KFD0, "kernel_a")
 
         assert key in ts[2000]
         assert key not in ts.get(3000, {})
@@ -422,7 +430,7 @@ class TestKernelProcess:
         """Dispatches either side of the retained range are dropped and counted."""
         for end_s in (0.5, 100):  # before first_bin, after last_bin
             kernel_collector._KernelTrace__dispatches.append(
-                make_dispatch("0", "kernel_a", end_ns=s_to_ns(end_s), duration_ns=10)
+                make_dispatch(KFD0, "kernel_a", end_ns=s_to_ns(end_s), duration_ns=10)
             )
 
         set_time(mock_time, 3)
@@ -436,7 +444,7 @@ class TestKernelFormatMetrics:
     def test_flush_publishes_what_no_flush_holds(self, kernel_collector, mock_time):
         """The same recent bin is held with flush=False and released with flush=True."""
         kernel_collector._KernelTrace__dispatches.append(
-            make_dispatch("0", "kernel_a", end_ns=s_to_ns(2.5), duration_ns=50)
+            make_dispatch(KFD0, "kernel_a", end_ns=s_to_ns(2.5), duration_ns=50)
         )
         set_time(mock_time, 3)
 
@@ -448,7 +456,7 @@ class TestKernelFormatMetrics:
 
     def test_no_flush_publishes(self, kernel_collector, mock_time):
         """Bins older than the hold window are released with flush=False."""
-        dispatch = make_dispatch("0", "kernel_a", end_ns=s_to_ns(2.5), duration_ns=50)
+        dispatch = make_dispatch(KFD0, "kernel_a", end_ns=s_to_ns(2.5), duration_ns=50)
         kernel_collector._KernelTrace__dispatches.append(dispatch)
         set_time(mock_time, 3)
         kernel_collector._KernelTrace__process()
@@ -465,7 +473,7 @@ class TestKernelFormatMetrics:
 
     def test_exact_prometheus_line_format(self, kernel_collector, mock_time):
         """Verify the exact bytes of the Prometheus output lines."""
-        dispatch = make_dispatch("0", "kernel_a", end_ns=s_to_ns(2.5), duration_ns=77)
+        dispatch = make_dispatch(KFD0, "kernel_a", end_ns=s_to_ns(2.5), duration_ns=77)
         kernel_collector._KernelTrace__dispatches.append(dispatch)
 
         set_time(mock_time, 3)
@@ -473,15 +481,15 @@ class TestKernelFormatMetrics:
 
         # Find the lines for bin 3000 (which contains the kernel data)
         bin3000_lines = [l for l in metrics["all"] if l.endswith("3000")]
-        assert bin3000_lines[0] == f'{COUNT_METRIC}{{{LABEL_DEFAULTS},card="0",kernel="kernel_a"}} 1 3000'
-        assert bin3000_lines[1] == f'{DURATION_METRIC}{{{LABEL_DEFAULTS},card="0",kernel="kernel_a"}} 77 3000'
+        assert bin3000_lines[0] == f'{COUNT_METRIC}{{{LABEL_DEFAULTS},{KFD0_LABELS},kernel="kernel_a"}} 1 3000'
+        assert bin3000_lines[1] == f'{DURATION_METRIC}{{{LABEL_DEFAULTS},{KFD0_LABELS},kernel="kernel_a"}} 77 3000'
         assert bin3000_lines[2] == f"{DROPPED_METRIC}{{{LABEL_DEFAULTS}}} 0 3000"
 
     def test_dropped_dispatch_metric(self, kernel_collector, mock_time):
         """Verify formatMetrics includes dropped dispatch count with correct value."""
-        in_range = make_dispatch("0", "kernel_a", end_ns=s_to_ns(2.5), duration_ns=10)
-        early = make_dispatch("0", "kernel_b", end_ns=s_to_ns(0.5), duration_ns=20)
-        late = make_dispatch("0", "kernel_c", end_ns=s_to_ns(100), duration_ns=30)
+        in_range = make_dispatch(KFD0, "kernel_a", end_ns=s_to_ns(2.5), duration_ns=10)
+        early = make_dispatch(KFD0, "kernel_b", end_ns=s_to_ns(0.5), duration_ns=20)
+        late = make_dispatch(KFD0, "kernel_c", end_ns=s_to_ns(100), duration_ns=30)
         kernel_collector._KernelTrace__dispatches.extend([in_range, early, late])
 
         set_time(mock_time, 3)
@@ -493,7 +501,7 @@ class TestKernelFormatMetrics:
 
     def test_multiple_calls_state_transition(self, kernel_collector, mock_time):
         """After flush=True consumes all bins, a second flush=True yields only dropped count lines."""
-        dispatch = make_dispatch("0", "kernel_a", end_ns=s_to_ns(2.5), duration_ns=50)
+        dispatch = make_dispatch(KFD0, "kernel_a", end_ns=s_to_ns(2.5), duration_ns=50)
         kernel_collector._KernelTrace__dispatches.append(dispatch)
 
         set_time(mock_time, 3)
@@ -509,14 +517,17 @@ class TestKernelFormatMetrics:
 class TestKernelHandleRequest:
     def test_json_format(self, kernel_collector, flask_app):
         """Parses JSON array of arrays and builds correct dispatch tuples."""
-        json_data = b'[[0,"kernel_a",1000000000,2000000000],[1,"kernel_b",3000000000,4000000000]]'
+        json_data = b'[[%d,"kernel_a",1000000000,2000000000],[%d,"kernel_b",3000000000,4000000000]]' % (
+            KFD0,
+            KFD1,
+        )
 
         with flask_app.test_request_context(data=json_data, content_type="application/json"):
             response, status = kernel_collector.handleRequest()
 
             assert status == 204
             assert len(kernel_collector._KernelTrace__dispatches) == 2
-            assert kernel_collector._KernelTrace__dispatches[0] == (0, "kernel_a", 2000000000, 1000000000)
+            assert kernel_collector._KernelTrace__dispatches[0] == (KFD0, "kernel_a", 2000000000, 1000000000)
 
     def test_empty_json_array(self, kernel_collector, flask_app):
         """An empty JSON array returns 204 and adds no dispatches."""
@@ -540,9 +551,9 @@ class TestKernelHandleRequest:
         """Malformed bodies are rejected wholesale and stage nothing."""
         bad = [
             b"{invalid json",
-            orjson.dumps([[0, "kernel_a", s_to_ns(1)]]),  # too few fields
-            orjson.dumps([[0, "kernel_a", s_to_ns(1), s_to_ns(2), "extra"]]),  # too many
-            orjson.dumps([0, "kernel_a", s_to_ns(1), s_to_ns(2)]),  # flat, not nested
+            orjson.dumps([[KFD0, "kernel_a", s_to_ns(1)]]),  # too few fields
+            orjson.dumps([[KFD0, "kernel_a", s_to_ns(1), s_to_ns(2), "extra"]]),  # too many
+            orjson.dumps([KFD0, "kernel_a", s_to_ns(1), s_to_ns(2)]),  # flat, not nested
         ]
         for payload_bytes in bad:
             _, status = post(kernel_collector, flask_app, payload_bytes)
@@ -552,7 +563,7 @@ class TestKernelHandleRequest:
 
     def test_partial_success_is_atomic(self, kernel_collector, flask_app):
         """One valid record + one invalid record -> 400, zero dispatches added."""
-        records = [[0, "kernel_a", s_to_ns(1), s_to_ns(2)], [1, "kernel_b", s_to_ns(3)]]
+        records = [[KFD0, "kernel_a", s_to_ns(1), s_to_ns(2)], [1, "kernel_b", s_to_ns(3)]]
         json_data = orjson.dumps(records)
 
         _, status = post(kernel_collector, flask_app, json_data)
@@ -569,26 +580,26 @@ class TestKernelHandleRequest:
         assert len(kernel_collector._KernelTrace__dispatches) == 0
 
     def test_builds_dispatches_correctly(self, kernel_collector, flask_app):
-        """dispatch tuple = (gpu_id, kernel, end_ns, end_ns - start_ns)."""
-        json_data = orjson.dumps([[0, "kernel_a", s_to_ns(1), s_to_ns(3)]])
+        """dispatch tuple = (kfd_id, kernel, end_ns, end_ns - start_ns)."""
+        json_data = orjson.dumps([[KFD0, "kernel_a", s_to_ns(1), s_to_ns(3)]])
 
         _, status = post(kernel_collector, flask_app, json_data)
 
         assert status == 204
-        assert kernel_collector._KernelTrace__dispatches[0] == (0, "kernel_a", s_to_ns(3), s_to_ns(2))
+        assert kernel_collector._KernelTrace__dispatches[0] == (KFD0, "kernel_a", s_to_ns(3), s_to_ns(2))
 
 
 class TestKernelThreadSafety:
     def test_no_data_loss(self, kernel_collector, flask_app):
         """Two threads each posting 5 dispatches: all 10 are recorded."""
 
-        def post_dispatches(gpu_id, count):
-            records = [[gpu_id, "kernel_a", s_to_ns(i), s_to_ns(i + 1)] for i in range(1, count + 1)]
+        def post_dispatches(kfd_id, count):
+            records = [[kfd_id, "kernel_a", s_to_ns(i), s_to_ns(i + 1)] for i in range(1, count + 1)]
             json_data = orjson.dumps(records)
             post(kernel_collector, flask_app, json_data)
 
-        t1 = threading.Thread(target=post_dispatches, args=(0, 5))
-        t2 = threading.Thread(target=post_dispatches, args=(1, 5))
+        t1 = threading.Thread(target=post_dispatches, args=(KFD0, 5))
+        t2 = threading.Thread(target=post_dispatches, args=(KFD1, 5))
         t1.start()
         t2.start()
         t1.join()
@@ -596,38 +607,38 @@ class TestKernelThreadSafety:
 
         all_dispatches = kernel_collector._KernelTrace__dispatches
         assert len(all_dispatches) == 10
-        assert sum(1 for d in all_dispatches if d[0] == 0) == 5
-        assert sum(1 for d in all_dispatches if d[0] == 1) == 5
+        assert sum(1 for d in all_dispatches if d[0] == KFD0) == 5
+        assert sum(1 for d in all_dispatches if d[0] == KFD1) == 5
 
     def test_handleRequest_and_process(self, kernel_collector, mock_time, flask_app):
         """Dispatches posted across two handleRequest calls are all accumulated."""
         # First batch: 3 dispatches with end at t=2.5s -> end_bin=3000
-        records_first = [[0, "kernel_a", s_to_ns(0.5), s_to_ns(2.5)]] * 3
+        records_first = [[KFD0, "kernel_a", s_to_ns(0.5), s_to_ns(2.5)]] * 3
         post(kernel_collector, flask_app, orjson.dumps(records_first))
 
         set_time(mock_time, 3)
         kernel_collector._KernelTrace__process()
 
         # Second batch: 2 dispatches with end at t=3.5s -> end_bin=4000
-        records_second = [[0, "kernel_a", s_to_ns(1), s_to_ns(3.5)]] * 2
+        records_second = [[KFD0, "kernel_a", s_to_ns(1), s_to_ns(3.5)]] * 2
         post(kernel_collector, flask_app, orjson.dumps(records_second))
 
         set_time(mock_time, 4)
         kernel_collector._KernelTrace__process()
 
         # 3 first batch + 2 second batch = 5 total
-        assert kernel_totals(kernel_collector)[(0, "kernel_a")][0] == 5
+        assert kernel_totals(kernel_collector)[(KFD0, "kernel_a")][0] == 5
 
 
 class TestKernelUpdateMetrics:
     def test_drains_staged_dispatches(self, kernel_collector, mock_time, flask_app):
         """updateMetrics() is what the sampling loop calls between pushes."""
-        post(kernel_collector, flask_app, orjson.dumps([[0, "kernel_a", s_to_ns(1), s_to_ns(2.5)]]))
+        post(kernel_collector, flask_app, orjson.dumps([[KFD0, "kernel_a", s_to_ns(1), s_to_ns(2.5)]]))
         set_time(mock_time, 3)
         kernel_collector.updateMetrics()
 
         assert kernel_collector._KernelTrace__dispatches == []
-        assert kernel_totals(kernel_collector)[(0, "kernel_a")][0] == 1
+        assert kernel_totals(kernel_collector)[(KFD0, "kernel_a")][0] == 1
 
 
 class TestKernelNameInterning:
@@ -658,13 +669,13 @@ DT_F32 = 7
 DT_F16 = 6
 
 
-def coll(gpu, op, count, dtype, comm, ts):
-    """Build a collectives wire row: [gpu, op, count, dtype, comm, ts].
+def coll(kfd_id, op, count, dtype, comm, ts):
+    """Build a collectives wire row: [kfd_id, op, count, dtype, comm, ts].
 
     Enumeration only — no correlation id / group_end_corr, which the removed
     kernel join would have needed.
     """
-    return [gpu, op, count, dtype, comm, ts]
+    return [kfd_id, op, count, dtype, comm, ts]
 
 
 def collectives_payload(rows):
@@ -677,7 +688,8 @@ def payload(collectives=None, comms=None):
 
 @pytest.fixture
 def rccl_collector(mock_time):
-    return RcclTrace(configparser.ConfigParser(), Mock(), INTERVAL_S)
+    with patch("omnistat.collector_trace_base.utils.card_to_kfd_id_mapping", return_value=CARD_TO_KFD_ID):
+        return RcclTrace(configparser.ConfigParser(), Mock(), INTERVAL_S)
 
 
 class TestOutOfOrderRecords:
@@ -706,7 +718,7 @@ class TestOutOfOrderRecords:
     def _kernel_counts(self, collector, order):
         for end_s in order:
             collector._KernelTrace__dispatches.append(
-                make_dispatch("0", "kernel_a", end_ns=s_to_ns(end_s), duration_ns=10)
+                make_dispatch(KFD0, "kernel_a", end_ns=s_to_ns(end_s), duration_ns=10)
             )
         return self._counts(
             collector.formatMetrics(LABEL_DEFAULTS, flush=True),
@@ -728,7 +740,7 @@ class TestOutOfOrderRecords:
         set_time(mock_time, 4)
         for end_s in [self.LATE, self.LATE]:
             kernel_collector._KernelTrace__dispatches.append(
-                make_dispatch("0", "kernel_a", end_ns=s_to_ns(end_s), duration_ns=10)
+                make_dispatch(KFD0, "kernel_a", end_ns=s_to_ns(end_s), duration_ns=10)
             )
         kernel_collector._KernelTrace__process()
         assert self._kernel_counts(kernel_collector, [self.EARLY] * 3) == [3, 5]
@@ -744,12 +756,12 @@ class TestOutOfOrderRecords:
     # series are covered: they accumulate independently.
 
     def _rccl_counts(self, collector, flask_app, order, metric):
-        rows = [coll(0, "ncclAllReduce", 1024, DT_F32, 111, s_to_ns(t)) for t in order]
+        rows = [coll(KFD0, "ncclAllReduce", 1024, DT_F32, 111, s_to_ns(t)) for t in order]
         post(collector, flask_app, collectives_payload(rows))
         return self._counts(collector.formatMetrics(LABEL_DEFAULTS, flush=True), metric)
 
     def _comm_durations(self, collector, flask_app, order):
-        comms = [[0, "ncclCommInitRank", 500 + i, 8, s_to_ns(t), s_to_ns(t) + 100] for i, t in enumerate(order)]
+        comms = [[KFD0, "ncclCommInitRank", 500 + i, 8, s_to_ns(t), s_to_ns(t) + 100] for i, t in enumerate(order)]
         post(collector, flask_app, payload(comms=comms))
         return self._counts(
             collector.formatMetrics(LABEL_DEFAULTS, flush=True),
@@ -801,14 +813,14 @@ class TestRcclBucketing:
 
 class TestRcclHandleRequest:
     def test_valid_collective(self, rccl_collector, flask_app):
-        rows = [coll(0, "ncclAllReduce", 8388608, DT_F32, 111, s_to_ns(2))]
+        rows = [coll(KFD0, "ncclAllReduce", 8388608, DT_F32, 111, s_to_ns(2))]
         _, status = post(rccl_collector, flask_app, collectives_payload(rows))
         assert status == 204
         assert len(rccl_collector._RcclTrace__collectives) == 1
 
     def test_bad_payloads_rejected(self, rccl_collector, flask_app):
         """Malformed bodies are rejected wholesale and stage nothing."""
-        for body in (collectives_payload([[0, "ncclAllReduce", 8388608]]), b"[invalid"):
+        for body in (collectives_payload([[KFD0, "ncclAllReduce", 8388608]]), b"[invalid"):
             _, status = post(rccl_collector, flask_app, body)
             assert status == 400
 
@@ -817,8 +829,8 @@ class TestRcclHandleRequest:
     def test_atomic_on_bad_record(self, rccl_collector, flask_app):
         # one good collective, one bad comm -> nothing added
         data = payload(
-            collectives=[coll(0, "ncclAllReduce", 100, DT_F32, 9, s_to_ns(2))],
-            comms=[[0, "ncclCommInitAll", 9]],  # too few
+            collectives=[coll(KFD0, "ncclAllReduce", 100, DT_F32, 9, s_to_ns(2))],
+            comms=[[KFD0, "ncclCommInitAll", 9]],  # too few
         )
         _, status = post(rccl_collector, flask_app, data)
         assert status == 400
@@ -829,80 +841,80 @@ class TestRcclHandleRequest:
 class TestRcclCollectiveAccounting:
     def test_count_and_bytes(self, rccl_collector, mock_time, flask_app):
         # 8388608 float32 = 32 MiB -> size_bucket 64M
-        rows = [coll(0, "ncclAllReduce", 8388608, DT_F32, 111, s_to_ns(2))]
+        rows = [coll(KFD0, "ncclAllReduce", 8388608, DT_F32, 111, s_to_ns(2))]
         post(rccl_collector, flask_app, collectives_payload(rows))
         set_time(mock_time, 3)
         rccl_collector._RcclTrace__process()
 
-        key = (0, "AllReduce", "float32", "64M", "unknown")  # card=0
+        key = (KFD0, "AllReduce", "float32", "64M", "unknown")  # card=0
         val = collective_totals(rccl_collector)[key]
         assert val == [1, 8388608 * 4]  # [count, bytes] — enumeration only
 
     def test_count_accumulates(self, rccl_collector, mock_time, flask_app):
         rows = [
-            coll(0, "ncclAllReduce", 1024, DT_F32, 111, s_to_ns(2)),
-            coll(0, "ncclAllReduce", 1024, DT_F32, 111, s_to_ns(2)),
-            coll(1, "ncclAllReduce", 1024, DT_F32, 111, s_to_ns(2)),
+            coll(KFD0, "ncclAllReduce", 1024, DT_F32, 111, s_to_ns(2)),
+            coll(KFD0, "ncclAllReduce", 1024, DT_F32, 111, s_to_ns(2)),
+            coll(KFD1, "ncclAllReduce", 1024, DT_F32, 111, s_to_ns(2)),
         ]
         post(rccl_collector, flask_app, collectives_payload(rows))
         set_time(mock_time, 3)
         rccl_collector._RcclTrace__process()
 
-        assert collective_totals(rccl_collector)[(0, "AllReduce", "float32", "4K", "unknown")] == [
+        assert collective_totals(rccl_collector)[(KFD0, "AllReduce", "float32", "4K", "unknown")] == [
             2,
             2 * 4096,
         ]
-        assert collective_totals(rccl_collector)[(1, "AllReduce", "float32", "4K", "unknown")] == [1, 4096]
+        assert collective_totals(rccl_collector)[(KFD1, "AllReduce", "float32", "4K", "unknown")] == [1, 4096]
 
     def test_comm_size_bucket_from_comm(self, rccl_collector, mock_time, flask_app):
         # init an 8-rank comm (handle 555), then a collective on it
-        comms = [[0, "ncclCommInitRank", 555, 8, s_to_ns(1), s_to_ns(1) + 100]]
-        colls = [coll(0, "ncclAllReduce", 1024, DT_F32, 555, s_to_ns(1.6))]
+        comms = [[KFD0, "ncclCommInitRank", 555, 8, s_to_ns(1), s_to_ns(1) + 100]]
+        colls = [coll(KFD0, "ncclAllReduce", 1024, DT_F32, 555, s_to_ns(1.6))]
         post(rccl_collector, flask_app, payload(collectives=colls, comms=comms))
         set_time(mock_time, 3)
         rccl_collector._RcclTrace__process()
 
-        key = (0, "AllReduce", "float32", "4K", "8")
+        key = (KFD0, "AllReduce", "float32", "4K", "8")
         assert collective_totals(rccl_collector)[key][0] == 1
 
     def test_comm_size_resolves_for_trailing_collectives(self, rccl_collector, mock_time, flask_app):
         # Teardown is not traced, so a comm handle is never retired: collectives
         # arriving at any point still resolve their nranks (bucket "8"), and no
         # phantom "unknown" bucket appears.
-        comms = [[0, "ncclCommInitRank", 555, 8, s_to_ns(1), s_to_ns(1) + 100]]
-        colls = [coll(0, "ncclAllReduce", 1024, DT_F32, 555, s_to_ns(1.8))]
+        comms = [[KFD0, "ncclCommInitRank", 555, 8, s_to_ns(1), s_to_ns(1) + 100]]
+        colls = [coll(KFD0, "ncclAllReduce", 1024, DT_F32, 555, s_to_ns(1.8))]
         post(rccl_collector, flask_app, payload(collectives=colls, comms=comms))
         set_time(mock_time, 3)
         rccl_collector._RcclTrace__process()
 
-        assert collective_totals(rccl_collector)[(0, "AllReduce", "float32", "4K", "8")][0] == 1
-        assert (0, "AllReduce", "float32", "4K", "unknown") not in collective_totals(rccl_collector)
+        assert collective_totals(rccl_collector)[(KFD0, "AllReduce", "float32", "4K", "8")][0] == 1
+        assert (KFD0, "AllReduce", "float32", "4K", "unknown") not in collective_totals(rccl_collector)
 
 
 class TestRcclCommCreation:
     def test_create_counts_by_nranks(self, rccl_collector, mock_time, flask_app):
-        comms = [[0, "ncclCommInitAll", 555, 2, s_to_ns(1), s_to_ns(1) + 200]]
+        comms = [[KFD0, "ncclCommInitAll", 555, 2, s_to_ns(1), s_to_ns(1) + 200]]
         post(rccl_collector, flask_app, payload(comms=comms))
         set_time(mock_time, 3)
         rccl_collector._RcclTrace__process()
 
-        assert comm_totals(rccl_collector)[(0, "2")] == [1, 200]
+        assert comm_totals(rccl_collector)[(KFD0, "2")] == [1, 200]
 
     def test_teardown_ops_ignored(self, rccl_collector, mock_time, flask_app):
         # The tracer no longer emits teardown rows, but the rccl_collector must ignore
         # them if any arrive (e.g. an older trace library).
         comms = [
-            [0, "ncclCommInitRank", 555, 8, s_to_ns(1), s_to_ns(1) + 100],
-            [0, "ncclCommFinalize", 555, -1, s_to_ns(2), s_to_ns(2) + 10],
-            [0, "ncclCommDestroy", 555, -1, s_to_ns(2.1), s_to_ns(2.1) + 10],
+            [KFD0, "ncclCommInitRank", 555, 8, s_to_ns(1), s_to_ns(1) + 100],
+            [KFD0, "ncclCommFinalize", 555, -1, s_to_ns(2), s_to_ns(2) + 10],
+            [KFD0, "ncclCommDestroy", 555, -1, s_to_ns(2.1), s_to_ns(2.1) + 10],
         ]
         post(rccl_collector, flask_app, payload(comms=comms))
         set_time(mock_time, 3)
         rccl_collector._RcclTrace__process()
 
-        assert comm_totals(rccl_collector)[(0, "8")] == [1, 100]
+        assert comm_totals(rccl_collector)[(KFD0, "8")] == [1, 100]
         # teardown contributes nothing, and creates no phantom "unknown" bucket
-        assert (0, "unknown") not in comm_totals(rccl_collector)
+        assert (KFD0, "unknown") not in comm_totals(rccl_collector)
 
     def test_comm_lines_carry_nranks(self, rccl_collector, mock_time, flask_app):
         """Both comm metrics share one label set, so both carry nranks.
@@ -910,37 +922,40 @@ class TestRcclCommCreation:
         Asserted on the emitted bytes: the label is the whole point of keying
         the series by (card, nranks), and nothing else pins it.
         """
-        comms = [[0, "ncclCommInitRank", 111, 8, s_to_ns(2), s_to_ns(2) + 100]]
+        comms = [[KFD0, "ncclCommInitRank", 111, 8, s_to_ns(2), s_to_ns(2) + 100]]
         post(rccl_collector, flask_app, payload(comms=comms))
         set_time(mock_time, 3)
 
         lines = metric_lines(rccl_collector)
-        assert any(l.startswith("omnistat_rccl_comm_created_count{") and 'card="0",nranks="8"}' in l for l in lines)
         assert any(
-            l.startswith("omnistat_rccl_comm_init_total_duration_ns{") and 'card="0",nranks="8"}' in l for l in lines
+            l.startswith("omnistat_rccl_comm_created_count{") and f'{KFD0_LABELS},nranks="8"}}' in l for l in lines
+        )
+        assert any(
+            l.startswith("omnistat_rccl_comm_init_total_duration_ns{") and f'{KFD0_LABELS},nranks="8"}}' in l
+            for l in lines
         )
 
     def test_init_total_duration_sums_creates(self, rccl_collector, mock_time, flask_app):
         comms = [
-            [0, "ncclCommInitRank", 555, 8, s_to_ns(1), s_to_ns(1) + 100],
-            [0, "ncclCommInitRank", 777, 8, s_to_ns(2), s_to_ns(2) + 300],
+            [KFD0, "ncclCommInitRank", 555, 8, s_to_ns(1), s_to_ns(1) + 100],
+            [KFD0, "ncclCommInitRank", 777, 8, s_to_ns(2), s_to_ns(2) + 300],
         ]
         post(rccl_collector, flask_app, payload(comms=comms))
         set_time(mock_time, 3)
         rccl_collector._RcclTrace__process()
 
-        assert comm_totals(rccl_collector)[(0, "8")] == [2, 400]  # 100 + 300
+        assert comm_totals(rccl_collector)[(KFD0, "8")] == [2, 400]  # 100 + 300
 
     def test_split_derived_nranks_exact(self, rccl_collector, mock_time, flask_app):
         # After the tracer's ncclCommCount fix, a split arrives with a real
         # nranks (e.g. 4) rather than -1, so it's labeled exactly "4", never
         # "unknown".
-        comms = [[0, "ncclCommSplit", 900, 4, s_to_ns(1), s_to_ns(1) + 20]]
+        comms = [[KFD0, "ncclCommSplit", 900, 4, s_to_ns(1), s_to_ns(1) + 20]]
         post(rccl_collector, flask_app, payload(comms=comms))
         set_time(mock_time, 3)
         rccl_collector._RcclTrace__process()
 
-        assert comm_totals(rccl_collector)[(0, "4")][0] == 1
+        assert comm_totals(rccl_collector)[(KFD0, "4")][0] == 1
 
 
 class TestRcclLateRecords:
@@ -957,7 +972,7 @@ class TestRcclLateRecords:
         set_time(mock_time, 60)
         metric_lines(rccl_collector, flush=False)
 
-        rows = [coll(0, "ncclAllReduce", 1024, DT_F32, 111, s_to_ns(2))]
+        rows = [coll(KFD0, "ncclAllReduce", 1024, DT_F32, 111, s_to_ns(2))]
         post(rccl_collector, flask_app, collectives_payload(rows))
         rccl_collector._RcclTrace__process()
 
@@ -965,7 +980,7 @@ class TestRcclLateRecords:
         assert collective_totals(rccl_collector) == {}
 
     def test_in_window_collective_not_counted(self, rccl_collector, mock_time, flask_app):
-        rows = [coll(0, "ncclAllReduce", 1024, DT_F32, 111, s_to_ns(2))]
+        rows = [coll(KFD0, "ncclAllReduce", 1024, DT_F32, 111, s_to_ns(2))]
         post(rccl_collector, flask_app, collectives_payload(rows))
         set_time(mock_time, 3)
         rccl_collector._RcclTrace__process()
@@ -977,7 +992,7 @@ class TestRcclLateRecords:
         set_time(mock_time, 60)
         metric_lines(rccl_collector, flush=False)
 
-        comms = [[0, "ncclCommInitRank", 555, 8, s_to_ns(1), s_to_ns(1) + 100]]
+        comms = [[KFD0, "ncclCommInitRank", 555, 8, s_to_ns(1), s_to_ns(1) + 100]]
         post(rccl_collector, flask_app, payload(comms=comms))
         rccl_collector._RcclTrace__process()
 
@@ -993,12 +1008,12 @@ class TestRcclLateRecords:
         set_time(mock_time, 60)
         metric_lines(rccl_collector, flush=False)
 
-        comms = [[0, "ncclCommInitRank", 555, 8, s_to_ns(1), s_to_ns(1) + 100]]
+        comms = [[KFD0, "ncclCommInitRank", 555, 8, s_to_ns(1), s_to_ns(1) + 100]]
         post(rccl_collector, flask_app, payload(comms=comms))
         rccl_collector._RcclTrace__process()
         assert rccl_collector._late_records == 1
 
-        rows = [coll(0, "ncclAllReduce", 1024, DT_F32, 555, s_to_ns(60))]
+        rows = [coll(KFD0, "ncclAllReduce", 1024, DT_F32, 555, s_to_ns(60))]
         post(rccl_collector, flask_app, collectives_payload(rows))
         set_time(mock_time, 61)
 
@@ -1008,7 +1023,7 @@ class TestRcclLateRecords:
 
     def test_teardown_ops_are_not_late(self, rccl_collector, mock_time, flask_app):
         """Filtering non-creation comm ops is expected, not loss."""
-        comms = [[0, "ncclCommDestroy", 111, 8, s_to_ns(1), s_to_ns(2)]]
+        comms = [[KFD0, "ncclCommDestroy", 111, 8, s_to_ns(1), s_to_ns(2)]]
         post(rccl_collector, flask_app, payload(comms=comms))
         set_time(mock_time, 3)
         rccl_collector._RcclTrace__process()
@@ -1016,7 +1031,7 @@ class TestRcclLateRecords:
         assert rccl_collector._late_records == 0
 
     def test_metric_emitted(self, rccl_collector, mock_time, flask_app):
-        rows = [coll(0, "ncclAllReduce", 1024, DT_F32, 111, s_to_ns(2))]
+        rows = [coll(KFD0, "ncclAllReduce", 1024, DT_F32, 111, s_to_ns(2))]
         post(rccl_collector, flask_app, collectives_payload(rows))
         set_time(mock_time, 3)
 
@@ -1026,8 +1041,8 @@ class TestRcclLateRecords:
 
 class TestRcclFormatMetrics:
     def test_metric_names_present(self, rccl_collector, mock_time, flask_app):
-        rows = [coll(0, "ncclAllReduce", 8388608, DT_F32, 111, s_to_ns(2.1))]
-        comms = [[0, "ncclCommInitAll", 555, 2, s_to_ns(2), s_to_ns(2) + 50]]
+        rows = [coll(KFD0, "ncclAllReduce", 8388608, DT_F32, 111, s_to_ns(2.1))]
+        comms = [[KFD0, "ncclCommInitAll", 555, 2, s_to_ns(2), s_to_ns(2) + 50]]
         post(rccl_collector, flask_app, payload(collectives=rows, comms=comms))
         set_time(mock_time, 3)
         lines = metric_lines(rccl_collector)
@@ -1054,13 +1069,13 @@ class TestRcclFormatMetrics:
         assert "composition=" not in joined
 
     def test_exact_line_format(self, rccl_collector, mock_time, flask_app):
-        rows = [coll(0, "ncclAllReduce", 1024, DT_F32, 111, s_to_ns(2))]
+        rows = [coll(KFD0, "ncclAllReduce", 1024, DT_F32, 111, s_to_ns(2))]
         post(rccl_collector, flask_app, collectives_payload(rows))
         set_time(mock_time, 3)
         lines = metric_lines(rccl_collector)
         expected = (
-            'omnistat_rccl_collective_count{%s,card="0",collective="AllReduce",'
-            'datatype="float32",size_bucket="4K",comm_size="unknown"} 1 3000' % LABEL_DEFAULTS
+            'omnistat_rccl_collective_count{%s,%s,collective="AllReduce",'
+            'datatype="float32",size_bucket="4K",comm_size="unknown"} 1 3000' % (LABEL_DEFAULTS, KFD0_LABELS)
         )
         assert any(l == expected for l in lines), [l for l in lines if "collective_count" in l]
 
@@ -1073,11 +1088,11 @@ class TestRcclThreadSafety:
         push loop drains, so the staging lists are lock-guarded.
         """
 
-        def post_rows(gpu_id, count):
-            rows = [coll(gpu_id, "ncclAllReduce", 1024, DT_F32, 111, s_to_ns(2)) for _ in range(count)]
+        def post_rows(kfd_id, count):
+            rows = [coll(kfd_id, "ncclAllReduce", 1024, DT_F32, 111, s_to_ns(2)) for _ in range(count)]
             post(rccl_collector, flask_app, collectives_payload(rows))
 
-        threads = [threading.Thread(target=post_rows, args=(gpu, 5)) for gpu in (0, 1)]
+        threads = [threading.Thread(target=post_rows, args=(kfd_id, 5)) for kfd_id in (KFD0, KFD1)]
         for t in threads:
             t.start()
         for t in threads:
@@ -1085,25 +1100,25 @@ class TestRcclThreadSafety:
 
         staged = rccl_collector._RcclTrace__collectives
         assert len(staged) == 10
-        assert sum(1 for r in staged if r[0] == 0) == 5
-        assert sum(1 for r in staged if r[0] == 1) == 5
+        assert sum(1 for r in staged if r[0] == KFD0) == 5
+        assert sum(1 for r in staged if r[0] == KFD1) == 5
 
     def test_accumulates_across_process_cycles(self, rccl_collector, mock_time, flask_app):
         """Rows posted either side of a __process() call all reach the totals."""
         for at, n in ((2.5, 3), (3.5, 2)):
-            rows = [coll(0, "ncclAllReduce", 1024, DT_F32, 111, s_to_ns(at))] * n
+            rows = [coll(KFD0, "ncclAllReduce", 1024, DT_F32, 111, s_to_ns(at))] * n
             post(rccl_collector, flask_app, collectives_payload(rows))
             set_time(mock_time, at + 0.5)
             rccl_collector._RcclTrace__process()
 
-        key = (0, "AllReduce", "float32", "4K", "unknown")
+        key = (KFD0, "AllReduce", "float32", "4K", "unknown")
         assert collective_totals(rccl_collector)[key][0] == 5
 
 
 class TestRcclHoldWindow:
     def test_flush_publishes_what_no_flush_holds(self, rccl_collector, mock_time, flask_app):
         """The same recent bin is held with flush=False and released with flush=True."""
-        rows = [coll(0, "ncclAllReduce", 1024, DT_F32, 111, s_to_ns(2.5))]
+        rows = [coll(KFD0, "ncclAllReduce", 1024, DT_F32, 111, s_to_ns(2.5))]
         post(rccl_collector, flask_app, collectives_payload(rows))
         set_time(mock_time, 3)
 
@@ -1117,7 +1132,7 @@ class TestRcclHoldWindow:
         The window is read from the collector rather than hardcoded: it is
         coupled to the tracer's flush interval and has been retuned before.
         """
-        rows = [coll(0, "ncclAllReduce", 1024, DT_F32, 111, s_to_ns(2.5))]
+        rows = [coll(KFD0, "ncclAllReduce", 1024, DT_F32, 111, s_to_ns(2.5))]
         post(rccl_collector, flask_app, collectives_payload(rows))
         set_time(mock_time, 3)
         rccl_collector._RcclTrace__process()
@@ -1131,13 +1146,13 @@ class TestRcclHoldWindow:
 class TestRcclUpdateMetrics:
     def test_drains_staged_records(self, rccl_collector, mock_time, flask_app):
         """updateMetrics() is what the sampling loop calls between pushes."""
-        rows = [coll(0, "ncclAllReduce", 1024, DT_F32, 111, s_to_ns(2))]
+        rows = [coll(KFD0, "ncclAllReduce", 1024, DT_F32, 111, s_to_ns(2))]
         post(rccl_collector, flask_app, collectives_payload(rows))
         set_time(mock_time, 3)
         rccl_collector.updateMetrics()
 
         assert rccl_collector._RcclTrace__collectives == []
-        assert collective_totals(rccl_collector)[(0, "AllReduce", "float32", "4K", "unknown")][0] == 1
+        assert collective_totals(rccl_collector)[(KFD0, "AllReduce", "float32", "4K", "unknown")][0] == 1
 
     def test_both_series_extend_from_one_clock_read(self, rccl_collector, mock_time):
         """Both series must share a last bin, so one cutoff fits both.
