@@ -88,6 +88,9 @@ jobs:
             --output routing-report.json
             --keep-logs routing-logs
           install-claude: "true"
+          # Current claude CLI releases need Node 22; on the default Node 20,
+          # npm installs an old one that drops skill descriptions.
+          node-version: "22"
       - name: Upload the routing report
         if: always() && steps.gateway.outputs.ready == 'true'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -140,6 +143,7 @@ jobs:
             --timeout 0
             --output behavioral-report.json
           install-claude: "true"
+          node-version: "22"
       - name: Upload the behavioral report
         if: always() && steps.gateway.outputs.ready == 'true'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
