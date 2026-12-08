@@ -41,6 +41,8 @@ Phrase the Bash `description` to match the `allowedPrompts` in the frontmatter s
 3. **Passwordless, non-interactive ssh** from the job's first node to its other nodes. `omnistat-usermode` starts one exporter per node over ssh.
 4. **From the user:** the question the data must answer, the application's launch line, nodes and GPUs per node, walltime, the site, and the ROCm version the application runs on (it selects the tool libraries).
 
+**Without a resource manager, on one node only.** `omnistat-usermode` finds the job's nodes through the resource manager: SLURM (the template below), Flux ([reference/sites.md](reference/sites.md#tuolumne)) or PBS. Without one it stops with `Unknown/unsupported resource manager`. On a single node with no scheduler, such as a GPU workstation or a cloud VM, pass `--localjob <name>` to `--start` and `--stopexporters`, and query with `omnistat-query --job <name>`; `--stopserver` takes no extra flag. In the template, use that name for `$SLURM_JOB_ID`, the working directory for `$SLURM_SUBMIT_DIR` and 1 for `$SLURM_JOB_NUM_NODES`; launch the application without `srun`, and drop the launch-logs `srun` line. The ssh prerequisite does not apply.
+
 ## 1. Choose the tier
 
 Every tier includes basic telemetry. Counters, RCCL tracing and kernel tracing are independent switches on top of it. Choose the cheapest combination that answers the question.
