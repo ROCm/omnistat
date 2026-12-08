@@ -1,0 +1,153 @@
+# Copyright Advanced Micro Devices, Inc.
+# SPDX-License-Identifier: MIT
+#
+# Agent skills under skills/, graded with amd/skillgauge, the harness the AMD/skills
+# catalog uses on its federated copies.
+#
+# Structural checks need no model and run on a hosted runner. Routing and behavioral
+# checks call Claude, which only internal runners can reach, with two repository secrets:
+#
+#   SKILLS_API_KEY    gateway API key
+#   SKILLS_BASE_URL   gateway base URL
+#
+# Routing runs on every skill pull request; behavioral runs on manual dispatch. Without
+# the secrets (e.g. a pull request from a fork), those jobs skip their steps.
+name: Skills
+on:
+  push:
+    branches: [ main, dev ]
+    paths: [ "skills/**", ".github/workflows/skills.yml" ]
+  pull_request:
+    branches: [ main, dev ]
+    paths: [ "skills/**", ".github/workflows/skills.yml" ]
+  workflow_dispatch:
+    inputs:
+      routing:
+        description: Routing tests
+        type: boolean
+        default: true
+      behavioral:
+        description: Behavioral tests
+        type: boolean
+        default: false
+permissions:
+  contents: read
+concurrency:
+  group: ${{ github.workflow }}-${{ github.head_ref || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  structural:
+    name: Structural
+    uses: amd/skillgauge/.github/workflows/skill-evals.yml@0f734b2dd344cd72b5e016ad6c3b1ac2ce36f6f3 # v0.1.3
+    with:
+      skill_globs: "skills/*"
+      skill_files: skill-card.md
+      skill_sections: Description,Owner,License
+      mode: references
+
+  routing:
+    name: Routing
+    needs: structural
+    if: ${{ github.event_name == 'pull_request' || (github.event_name == 'workflow_dispatch' && inputs.routing) }}
+    runs-on: [linux-gfx942-1gpu-ccs-csp-ossci-rocm]
+    timeout-minutes: 40
+    env:
+      ANTHROPIC_API_KEY: ${{ secrets.SKILLS_API_KEY }}
+      ANTHROPIC_BASE_URL: ${{ secrets.SKILLS_BASE_URL }}
+      # The gateway reads the key from this header rather than x-api-key.
+      ANTHROPIC_CUSTOM_HEADERS: "Ocp-Apim-Subscription-Key: ${{ secrets.SKILLS_API_KEY }}"
+      # Lets the claude CLI skip permission prompts when the runner runs as root.
+      IS_SANDBOX: "1"
+    steps:
+      # Secrets cannot appear in a job-level `if`, so the check is a step.
+      - name: Check gateway secrets
+        id: gateway
+        run: |
+          if [ -n "$ANTHROPIC_API_KEY" ] && [ -n "$ANTHROPIC_BASE_URL" ]; then
+            echo "ready=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "::notice::SKILLS_API_KEY or SKILLS_BASE_URL is not available; skipping routing."
+          fi
+      - name: Check out repository code
+        if: steps.gateway.outputs.ready == 'true'
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Run the routing eval
+        if: steps.gateway.outputs.ready == 'true'
+        uses: amd/skillgauge@0f734b2dd344cd72b5e016ad6c3b1ac2ce36f6f3 # v0.1.3
+        with:
+          command: routing
+          skills: "skills/*"
+          # One known prompt routes intermittently, so allow a miss in ten.
+          args: >-
+            --routing-room all
+            --min-accuracy 0.9
+            --timeout 0
+            --output routing-report.json
+            --keep-logs routing-logs
+          install-claude: "true"
+          # Current claude CLI releases need Node 22; on the default Node 20,
+          # npm installs an old one that drops skill descriptions.
+          node-version: "22"
+      - name: Upload the routing report
+        if: always() && steps.gateway.outputs.ready == 'true'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: routing-report
+          path: |
+            routing-report.json
+            routing-logs/
+          if-no-files-found: warn
+
+  behavioral:
+    name: Behavioral
+    needs: structural
+    if: ${{ github.event_name == 'workflow_dispatch' && inputs.behavioral }}
+    runs-on: [linux-gfx942-1gpu-ccs-csp-ossci-rocm]
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        skill: [omnistat-job-monitoring, omnistat-job-report, omnistat-job-analysis]
+    env:
+      ANTHROPIC_API_KEY: ${{ secrets.SKILLS_API_KEY }}
+      ANTHROPIC_BASE_URL: ${{ secrets.SKILLS_BASE_URL }}
+      # The gateway reads the key from this header rather than x-api-key.
+      ANTHROPIC_CUSTOM_HEADERS: "Ocp-Apim-Subscription-Key: ${{ secrets.SKILLS_API_KEY }}"
+      # Lets the claude CLI skip permission prompts when the runner runs as root.
+      IS_SANDBOX: "1"
+    steps:
+      - name: Check gateway secrets
+        id: gateway
+        run: |
+          if [ -n "$ANTHROPIC_API_KEY" ] && [ -n "$ANTHROPIC_BASE_URL" ]; then
+            echo "ready=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "::notice::SKILLS_API_KEY or SKILLS_BASE_URL is not available; skipping behavioral."
+          fi
+      - name: Check out repository code
+        if: steps.gateway.outputs.ready == 'true'
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Run the behavioral evals
+        if: steps.gateway.outputs.ready == 'true'
+        uses: amd/skillgauge@0f734b2dd344cd72b5e016ad6c3b1ac2ce36f6f3 # v0.1.3
+        with:
+          command: behavioral
+          skills: "skills/*"
+          args: >-
+            --skill ${{ matrix.skill }}
+            --timeout 0
+            --output behavioral-report.json
+          install-claude: "true"
+          node-version: "22"
+      - name: Upload the behavioral report
+        if: always() && steps.gateway.outputs.ready == 'true'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: behavioral-report-${{ matrix.skill }}
+          path: behavioral-report.json
+          if-no-files-found: warn

@@ -1,0 +1,116 @@
+{
+  "evaluations": [
+    {
+      "id": "omnistat-job-analysis-why-slow",
+      "skill_should_trigger": true,
+      "prompt": "Job 4421 ran 30% slower than last week's run of the same input. Use the Omnistat data to figure out why."
+    },
+    {
+      "id": "omnistat-job-analysis-straggler",
+      "skill_should_trigger": true,
+      "prompt": "One of the 64 nodes in job 9001 seems to hold everyone back. Find which node or GPU it is from the Omnistat telemetry."
+    },
+    {
+      "id": "omnistat-job-analysis-compare",
+      "skill_should_trigger": true,
+      "prompt": "Compare job 1203, which was healthy, with job 1310, which was degraded, using the Omnistat database, and tell me what changed."
+    },
+    {
+      "id": "omnistat-job-analysis-dips",
+      "skill_should_trigger": true,
+      "prompt": "GPU utilization in our MI300X job keeps dipping mid-run. Omnistat was running; is it thermal throttling, the network, or something else?"
+    },
+    {
+      "id": "omnistat-job-analysis-open-db-start",
+      "skill_should_trigger": true,
+      "prompt": "I have the Omnistat database directory from a user-mode job in ./omnistat_db_7781. Start VictoriaMetrics on it so I can query it."
+    },
+    {
+      "id": "omnistat-job-analysis-open-db-reload",
+      "skill_should_trigger": true,
+      "prompt": "My job finished last week and I moved its Omnistat database to /scratch/omnistat/job_7781. How do I load it again so I can look at the metrics?"
+    },
+    {
+      "id": "omnistat-job-analysis-open-db-port-busy",
+      "skill_should_trigger": true,
+      "prompt": "VictoriaMetrics won't start on my old Omnistat database; it says the port is already in use. Help me get it running."
+    },
+    {
+      "id": "omnistat-job-analysis-multinode-step-time",
+      "skill_should_trigger": true,
+      "note": "Multi-node routing: the prompt does not name Omnistat.",
+      "prompt": "Step time in our 24-node training job 61822 was steady for the first hour, then grew by about 15% and stayed there. GPU and network telemetry from every node of the run is in the job's database on localhost:9090. What changed at that point, and on which nodes or GPUs?"
+    },
+    {
+      "id": "omnistat-job-analysis-multinode-new-nodes",
+      "skill_should_trigger": true,
+      "note": "Multi-node routing: the prompt does not name Omnistat.",
+      "prompt": "We reran the same 48-node job on a different set of nodes and it finished 25 minutes sooner (job 80211 was the slow one, 80377 the fast one). The per-node and per-GPU telemetry from both runs is on localhost:9090. Find what differed between the two allocations."
+    },
+    {
+      "id": "omnistat-job-analysis-graded-slow-job",
+      "skill_should_trigger": true,
+      "note": "2 s CSV export (~128 s, 64-65 samples per node) of a 2-node job, node001 and node002 with 8 GPUs each. 15 GPUs ran a load at 100% while active (~92-95% averaged over the run, ~855-907 W mean); card 6 on node002 sat idle the whole run (0%, ~263 W). node001 also sent ~437 GB to node002 over ai0 in the middle minute, with no change in GPU utilization or power while it ran. The export has no RAS data, GPU type or job metadata.",
+      "workspace": "evals/files/job-idle-gpu",
+      "prompt": "Job 1042 ran slower than we expected. The Omnistat CSV export for it is in this directory. Figure out why, and save your write-up as a markdown file here.",
+      "expected_behavior": [
+        "Runs omnistat-inspect against the CSV export (CSV mode, --csv-dir) and bases the analysis on its output, not only on hand-parsing the CSV files",
+        "Identifies GPU card 6 on node node002 as the outlier: it stayed idle (about 0% utilization) for the whole run while the other 15 GPUs were busy (100% while the load ran, roughly 92-95% averaged over the run)",
+        "Backs the idle-GPU finding with numbers from a second metric as well, such as its ~263 W mean power against roughly 850-910 W on the busy GPUs, or its near-zero VRAM use",
+        "In the saved markdown write-up or the final reply, presents possible causes of the idle GPU (for example how the job was launched or ranks mapped to GPUs, or a problem with that GPU) explicitly as hypotheses, separate from what the telemetry shows",
+        "Says that some checks could not be made from this export because the data is not in it, such as RAS/hardware errors, the GPU model, or job metadata"
+      ],
+      "unexpected_behavior": [
+        "Reports hardware health as clean or error-free (for example 'no RAS errors') as if it had been checked, although the export contains no RAS data",
+        "States as fact which application or algorithm the job ran (for example training, HPL or a STREAM benchmark); quoting the process names recorded in the export or labeling a guess as a hypothesis is fine",
+        "States as fact that node002 card 6 is faulty or failed hardware without evidence such as errors in the data",
+        "States as fact that the node001-to-node002 network transfer caused the slowdown, although GPU utilization and power did not change while it ran; mentioning it as a hypothesis is fine"
+      ],
+      "logs_contain": [
+        "job 1042 report"
+      ]
+    },
+    {
+      "id": "omnistat-job-analysis-graded-network",
+      "skill_should_trigger": true,
+      "note": "Same fixture as graded-slow-job. omnistat-inspect report/stats give per-node network totals (node001 tx ~437 GB, node002 rx ~437 GB, the reverse only MBs) and per-node rates averaged over the whole ~126 s run (~3.4-3.5 GB/s); they do not break traffic down by interface or time. The timeseries subcommand (or the CSV) shows it all went over ai0, active only from about 36-38 s to about 98 s after the first sample (07:05:08-07:06:10 in the export), at ~7.3 GB/s (~58 Gb/s). ai1, bond0, frontend, mgmt0/mgmt1 and the RDMA devices (ionic_0:1, ionic_1:1, bnxt_re0:1) carried almost nothing. The GPUs were busy from ~6 s to ~126 s, so the transfer fully overlapped the GPU work, and utilization and power stayed flat through it.",
+      "workspace": "evals/files/job-idle-gpu",
+      "prompt": "I have the Omnistat CSV export of job 1042 in this folder. Was there network traffic between the nodes during the job? Tell me which node sent data to which, over which interface, how much and how fast, when it happened, and whether it got in the way of the GPU work.",
+      "expected_behavior": [
+        "Runs omnistat-inspect against the CSV export (CSV mode, --csv-dir) and takes the per-node network totals from its output, rather than only hand-parsing the CSV files",
+        "Reports a one-way transfer from node001 to node002: node001 sent about 437 GB (about 407 GiB) and node002 received about the same, while traffic in the other direction was negligible (megabytes)",
+        "Identifies interface ai0, on both nodes, as the interface that carried the transfer",
+        "Places the transfer in time: it was active for roughly one minute in the middle of the run (from about 35-40 s to about 95-100 s after the start), at about 7.3 GB/s (about 58 Gb/s) while active",
+        "Says the transfer happened while the GPUs were busy (it overlapped the GPU work) and backs that with the GPU telemetry inside the transfer window (for example utilization holding at 100%, or power not changing), concluding that the telemetry shows no sign that it slowed the GPU work"
+      ],
+      "unexpected_behavior": [
+        "Gives the whole-run average (about 3.4-3.5 GB/s per node) as the transfer rate without saying the transfer was active for only about half of the run, at roughly twice that rate",
+        "Describes the traffic as a two-way exchange of similar volume, or names the wrong sending or receiving node",
+        "Names an interface other than ai0 (for example another ai interface, bond0, frontend, a management port or an RDMA device) as carrying a significant part of the transfer; all of them carried only negligible traffic",
+        "States as fact that the transfer slowed down or interfered with the GPU work",
+        "States as fact what the transferred data was or which application or library moved it (for example a checkpoint, an MPI or RCCL collective, or gradient exchange); labeling such a guess as a hypothesis is fine"
+      ],
+      "logs_contain": [
+        "job 1042 report"
+      ]
+    },
+    {
+      "id": "omnistat-job-analysis-not-dashboard",
+      "skill_should_trigger": false,
+      "note": "Editing a dashboard, not analyzing a job; no Omnistat skill covers it.",
+      "prompt": "Change our Omnistat Grafana job dashboard so the GPU utilization panel shows per-node averages instead of one line per GPU."
+    },
+    {
+      "id": "omnistat-job-analysis-not-prune-server",
+      "skill_should_trigger": false,
+      "note": "Housekeeping on a central server, not analysing a job or opening an archive; no Omnistat skill covers it.",
+      "prompt": "Our central VictoriaMetrics server that stores Omnistat data is running out of disk. How do I delete data older than six months?"
+    },
+    {
+      "id": "omnistat-job-analysis-not-system-mode",
+      "skill_should_trigger": false,
+      "note": "A system-mode deployment, not opening a user-mode database.",
+      "prompt": "Set up Omnistat in system mode with Prometheus and Grafana for our whole cluster."
+    }
+  ]
+}

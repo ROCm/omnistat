@@ -2,10 +2,11 @@
 
 In addition to the [Grafana](./system-mode/grafana.md) dashboards and command-line
 [report card](query_report_card) already available, Omnistat
-provides a set of *skills* that let an AI coding agent explore, summarize, and
-analyze collected telemetry. Whether data was gathered in {ref}`user-mode or system-mode
-<user-vs-system>`, an agent can load an Omnistat database, produce a report
-card for a job, or run a hypothesis-driven investigation into why a job
+provides a set of *skills* that let an AI coding agent collect, explore, summarize,
+and analyze telemetry. An agent can add user-mode collection to a job at the
+level of detail a question needs, and whether data was gathered in {ref}`user-mode
+or system-mode <user-vs-system>`, it can load an Omnistat database, produce a
+report card for a job, or run a hypothesis-driven investigation into why a job
 behaved as it did. This complements the interactive dashboards and standalone
 query utilities documented elsewhere.
 
@@ -21,26 +22,35 @@ natural-language prompts.
 ## The skills
 
 The skills are markdown playbooks (`SKILL.md`) that guide an agent through
-loading, summarizing, or analyzing collected telemetry from an Omnistat data
-source, using shell commands and Omnistat's tooling. Three skills are
+collecting telemetry, or loading, summarizing and analyzing it from an Omnistat
+data source, using shell commands and Omnistat's tooling. Three skills are
 available:
 
-- **open-database**: load an Omnistat database with VictoriaMetrics so it can
-  be queried, then verify the data is present and ready.
-- **job-report**: produce a one-shot *report card* describing what a
+- **omnistat-job-monitoring**: add Omnistat user-mode collection to a SLURM job at the level
+  of detail a question needs (basic telemetry, hardware counters, RCCL tracing,
+  kernel tracing), and check that the resulting database is complete. It
+  covers installation, the job script, sampling interval and scale, and how to
+  narrow the next pass of a debugging or optimization loop.
+- **omnistat-job-report**: produce a one-shot *report card* describing what a
   job did: global statistics, energy, health findings, and data quality. It can
   also flag statistically significant differences between GPUs or nodes (spatial
   outliers), but each metric is reduced over the whole run, so the report does
   not examine behavior along the time axis. This is a snapshot, not an
   investigation.
-- **job-analysis**: run a hypothesis-driven investigation into *why* a job
+- **omnistat-job-analysis**: run a hypothesis-driven investigation into *why* a job
   behaved as it did: performance bottlenecks, stragglers, hardware/health
   issues, or comparing a degraded job against a healthy baseline. Unlike the
   report, it also works along the time axis, describing what happened over the
-  course of the run and using those temporal patterns as evidence.
+  course of the run and using those temporal patterns as evidence. It also
+  handles requests to open an archived database for querying.
 
-A common workflow is to run **job-report** first for the snapshot, then reach
-for **job-analysis** when something looks off. The job-analysis skill also
+The two job skills open an archived Omnistat database directory themselves: they start
+VictoriaMetrics on it, or reuse one already serving it, before running any
+analysis.
+
+A common workflow is to collect with **omnistat-job-monitoring**, run **omnistat-job-report** for the
+snapshot, then reach for **omnistat-job-analysis** when something looks off; its findings
+decide what the next **omnistat-job-monitoring** pass records. The omnistat-job-analysis skill also
 carries per-architecture profiles (`gpus/mi250x.md`, `gpus/mi300x.md`) that
 supply additional context and architecture-specific rendering notes. These
 two job-related skills drive `omnistat-inspect`, Omnistat's consolidated
@@ -55,9 +65,9 @@ Before invoking a skill, ensure the following are in place:
 1. **A Python environment with omnistat installed**, providing the
    `omnistat-inspect` command. See the [user-mode
    installation](user-mode/user-install.md) guide.
-2. **A data source**, either a running VictoriaMetrics instance with the
-   Omnistat database loaded (the **open-database** skill automates this), or
-   CSV exports produced by `omnistat-query --export`.
+2. **A data source**: an Omnistat database directory (the skills start
+   VictoriaMetrics on it), a VictoriaMetrics instance already serving it, or CSV
+   exports produced by `omnistat-query --export`.
 3. **The Omnistat skills**, obtained from a checkout of the [source
    repository](https://github.com/ROCm/omnistat) and enabled for your agent
    (see *Enabling the skills with an agent* below).
@@ -75,9 +85,9 @@ repository checkout:
 
 ```
 <agent-skills-dir>/
-├── open-database -> <omnistat-dir>/skills/open-database
-├── job-report    -> <omnistat-dir>/skills/job-report
-└── job-analysis  -> <omnistat-dir>/skills/job-analysis
+├── omnistat-job-monitoring -> <omnistat-dir>/skills/omnistat-job-monitoring
+├── omnistat-job-report     -> <omnistat-dir>/skills/omnistat-job-report
+└── omnistat-job-analysis   -> <omnistat-dir>/skills/omnistat-job-analysis
 ```
 
 Here `<omnistat-dir>` is your Omnistat repository checkout, which contains the
@@ -108,6 +118,8 @@ by matching your request against its `description`, or you can invoke one explic
 Once the skills are enabled, describe what you want in natural language and let
 the agent select and drive the appropriate skill. For example:
 
+- *"Add Omnistat to my batch script `./train.sh` so I can see which RCCL
+  collectives and message sizes it uses."*
 - *"Give me a report card for the last job under the `/path/to/omnistat/db`
   database."*
 - *"Analyze why job 51820 ran slower than 51774. Keep it to the top few
@@ -127,10 +139,10 @@ commands to run, and the user only supplies the natural-language request.
 > **You:** *"Open the database at `/scratch/omnistat/run-2026-05-17` and give me a
 > report card for job 44092."*
 
-The agent uses the **open-database** skill to launch VictoriaMetrics against
-the database directory, verifies the job is present, then applies the
-**job-report** skill. Under the hood it makes a single `omnistat-inspect` call
-and renders the JSON output into a report card summarizing what the job did.
+The agent applies the **omnistat-job-report** skill: it launches VictoriaMetrics against
+the database directory and verifies the job is present, then makes a single
+`omnistat-inspect` call and renders the JSON output into a report card
+summarizing what the job did.
 For example:
 
 ```text
@@ -156,7 +168,7 @@ without speculating about causes.
 > Job 51774 was a good run on the same nodes. Can you figure out what went
 > wrong?"*
 
-The agent reaches for the **job-analysis** skill and works top-down: it
+The agent reaches for the **omnistat-job-analysis** skill and works top-down: it
 compares the slow job against the healthy baseline, forms hypotheses from
 where they diverge, and confirms each one against the data before reporting
 it. Rather than dumping statistics, it produces a structured write-up that
