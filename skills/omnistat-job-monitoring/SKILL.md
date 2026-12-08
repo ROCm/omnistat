@@ -1,6 +1,6 @@
 ---
 name: omnistat-job-monitoring
-description: Runs an HPC job under Omnistat user-mode telemetry on a SLURM cluster at the level of detail a question needs, and checks that the resulting database is complete. Covers installing Omnistat, choosing a tier (basic GPU and host telemetry, hardware counters such as FLOPS and HBM traffic, RCCL tracing, kernel tracing), the omnistat-usermode job script and ROCP_TOOL_LIBRARIES, sampling interval and scale, completeness checks (every exporter reporting, counters enabled, trace records delivered), and narrowing the next pass of a debugging or optimization loop. Use when the user wants to monitor, profile or trace a GPU job with Omnistat, add Omnistat to a batch script, or fix a collection that came back empty or incomplete. Do NOT use to summarize or diagnose a job from its existing Omnistat data; use omnistat-job-report for a factual report card and omnistat-job-analysis to find why the job behaved as it did.
+description: Collects GPU and node telemetry with Omnistat user-mode on every node and AMD GPU of a SLURM job's allocation, from one node to hundreds, into one database for the whole job. Covers installing Omnistat, choosing a tier (basic GPU and host telemetry, hardware counters such as FLOPS and HBM traffic, RCCL tracing, kernel tracing), the omnistat-usermode job script and ROCP_TOOL_LIBRARIES, sampling interval and scale, completeness checks (every node reporting, counters enabled, trace records delivered), and narrowing the next pass. Use when the user wants to monitor, profile or trace GPUs, kernels or RCCL across the nodes of a multi-node job (whether or not they name Omnistat), add Omnistat to a batch script, or fix a collection that came back empty or incomplete. Do NOT use for a system-mode deployment, or to summarize or diagnose a job from data already collected; use omnistat-job-report for a factual report card and omnistat-job-analysis to find why the job behaved as it did.
 allowedPrompts:
   - tool: Bash
     prompt: check omnistat installation
@@ -16,7 +16,7 @@ allowedPrompts:
 
 # Job Monitoring
 
-Run a SLURM job under Omnistat user-mode collection at the level of detail the question needs, and prove that the database it produced is complete. The outcome is a finished job that passes the checklist in section 3, and a line in `omnistat-passes.txt` that records what was collected and where the database is.
+Run a SLURM job under Omnistat user-mode collection on every node and GPU of its allocation, from one node to hundreds, at the level of detail the question needs, and prove that the database it produced is complete. The outcome is a finished job that passes the checklist in section 3, and a line in `omnistat-passes.txt` that records what was collected and where the database is.
 
 **When to use this vs omnistat-job-report / omnistat-job-analysis.** This skill produces data: it picks what to collect, writes or fixes the job script, and validates the collection. Once a database exists, **omnistat-job-report** gives a factual snapshot of it and **omnistat-job-analysis** diagnoses why the job behaved as it did. Their findings decide what the next pass collects, and that pass comes back here (section 5).
 

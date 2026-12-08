@@ -1,6 +1,6 @@
 ---
 name: omnistat-job-report
-description: Generates a factual summary report card for an HPC job from Omnistat data, either an Omnistat database or a CSV export from omnistat-query --export, using the single-shot omnistat-inspect JSON command. Use it when the user asks for a report, summary, snapshot or overview of what a job did (stats, energy, power, temperature, utilization, health, data quality) without diagnosing why. For root-cause investigation, performance debugging, or comparing jobs, use omnistat-job-analysis instead. To run a job under Omnistat or fix a collection, use omnistat-job-monitoring.
+description: Generates a factual summary report card for an HPC job from the telemetry Omnistat recorded on every node and AMD GPU of the job, from one node to hundreds, read from an Omnistat database (VictoriaMetrics or Prometheus, port 9090 by default) or a CSV export from omnistat-query --export, using the single-shot omnistat-inspect JSON command. Use it, whether or not the user names Omnistat, when they ask for a report, summary, snapshot or overview of what a multi-node or single-node job did from its recorded telemetry (stats, energy, power, temperature, utilization, per-node figures, kernel and RCCL totals, health, data quality) without diagnosing why. For root-cause investigation, performance debugging, or comparing jobs, use omnistat-job-analysis instead. To run a job under Omnistat or fix a collection, use omnistat-job-monitoring.
 allowedPrompts:
   - tool: Bash
     prompt: check for running victoriametrics
@@ -18,7 +18,7 @@ allowedPrompts:
 
 # Job Report
 
-Generate a factual summary **report card** for an HPC job using GPU telemetry collected by Omnistat. A **single invocation** of `omnistat-inspect ... job <ID> report` returns one JSON document containing every datum needed to render the report. It supports flexible job-context resolution (`--start`/`--end` to skip discovery, `--cache-dir` for cheap repeat calls) and a home for deeper analysis subcommands (e.g. `iterations`).
+Generate a factual summary **report card** for an HPC job, covering every node and GPU it ran on, from one node to hundreds, using the telemetry collected by Omnistat. A **single invocation** of `omnistat-inspect ... job <ID> report` returns one JSON document containing every datum needed to render the report. It supports flexible job-context resolution (`--start`/`--end` to skip discovery, `--cache-dir` for cheap repeat calls) and a home for deeper analysis subcommands (e.g. `iterations`).
 
 **Target audience:** HPC engineers, AI/ML researchers, system administrators who need a quick, comprehensive snapshot of a job's behavior.
 

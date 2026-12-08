@@ -1,6 +1,6 @@
 ---
 name: omnistat-job-analysis
-description: Analyzes why an HPC job behaved as it did from its Omnistat data (an Omnistat database or a CSV export from omnistat-query --export), using hypothesis-driven exploration with the omnistat-inspect tool. Use it when the user asks to diagnose a job, find performance bottlenecks, stragglers or hardware issues, explain anomalies, compare a degraded job against a healthy baseline, or open an archived Omnistat database directory for querying. For a plain factual report card of what a job did, use omnistat-job-report instead. To run a job under Omnistat or fix a collection, use omnistat-job-monitoring.
+description: Analyzes why an HPC job behaved as it did from the telemetry Omnistat recorded on every node and AMD GPU of the job, from one node to hundreds, as per-node and per-GPU time series in an Omnistat database (VictoriaMetrics or Prometheus, port 9090 by default) or a CSV export from omnistat-query --export, explored with omnistat-inspect one hypothesis at a time. Use it, whether or not the user names Omnistat, to diagnose a multi-node job, or any job whose node and GPU telemetry was recorded (bottlenecks, the node or GPU that holds the others back, load imbalance, throttling, network or hardware issues), explain anomalies, compare a degraded job against a healthy baseline or a run at another scale, or open an archived Omnistat database directory for querying. For a plain factual report card of what a job did, use omnistat-job-report instead. To run a job under Omnistat or fix a collection, use omnistat-job-monitoring.
 allowedPrompts:
   - tool: Bash
     prompt: check for running victoriametrics
@@ -24,7 +24,7 @@ allowedPrompts:
 
 # Job Analysis
 
-Analyze GPU telemetry data collected by Omnistat for HPC/AI workloads. This skill guides you through a top-down, hypothesis-driven analysis of job performance, driven primarily by the `omnistat-inspect` CLI tool.
+Analyze the GPU and node telemetry Omnistat collected on every node and GPU of an HPC/AI job, from one node to hundreds. This skill guides you through a top-down, hypothesis-driven analysis of job performance, driven primarily by the `omnistat-inspect` CLI tool.
 
 **Target audience:** HPC engineers, AI/ML researchers, system administrators investigating job performance, GPU health, and resource utilization.
 

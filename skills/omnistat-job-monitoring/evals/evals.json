@@ -41,6 +41,18 @@
       "prompt": "What Omnistat sampling interval should I use for RCCL tracing on a 128-node training job, and how much data will it add?"
     },
     {
+      "id": "omnistat-job-monitoring-multinode-nightly",
+      "skill_should_trigger": true,
+      "note": "Multi-node routing: the prompt does not name Omnistat.",
+      "prompt": "Our CFD code runs every night on 40 SLURM nodes with 4 MI250X GPUs each, and its runtime varies by up to 20% from one night to the next. I'd like GPU utilization, power, HBM use and network traffic recorded on every node of each run so we can compare the nights later. What do I add to the batch script?"
+    },
+    {
+      "id": "omnistat-job-monitoring-multinode-hbm",
+      "skill_should_trigger": true,
+      "note": "Multi-node routing: the prompt does not name Omnistat.",
+      "prompt": "A few nodes in our 20-node training job seem to come close to running out of GPU memory while the others don't. For the next run, record HBM usage and GPU utilization on every GPU of the allocation once a second, and tell me how to check afterwards that all 20 nodes actually reported."
+    },
+    {
       "id": "omnistat-job-monitoring-graded-basic-script",
       "skill_should_trigger": true,
       "note": "Plan only: no Omnistat, SLURM or GPU on the runner, so the agent writes the job script and does not submit it.",

@@ -21,6 +21,18 @@
       "prompt": "I exported Omnistat CSVs with omnistat-query --export for job 731. Summarize the job's power, temperature, and utilization."
     },
     {
+      "id": "omnistat-job-report-multinode-overview",
+      "skill_should_trigger": true,
+      "note": "Multi-node routing: the prompt does not name Omnistat.",
+      "prompt": "Our 12-node fine-tuning job 20931 just finished. For the group meeting I want a one-page overview of how all 96 GPUs were used: utilization, HBM, power, energy and temperatures, and whether any GPU was flagged unhealthy. The run's telemetry is on localhost:9090; no need to dig into causes."
+    },
+    {
+      "id": "omnistat-job-report-multinode-kernels",
+      "skill_should_trigger": true,
+      "note": "Multi-node routing: the prompt does not name Omnistat.",
+      "prompt": "Can you summarize the kernel trace from last week's 32-node run, job 74410? I just want the top kernels by total GPU time, with call counts and mean durations, as a table. The job database is served on localhost:8428."
+    },
+    {
       "id": "omnistat-job-report-graded-csv-card",
       "skill_should_trigger": true,
       "note": "2-node, 8-GPU-per-node CSV export (omnistat-query --export, 2 s interval, about 128 s). 15 GPUs ran an HBM copy load and node002 card 6 sat idle; during the middle of the run node001 sent about 437 GB to node002 over one interface. omnistat-inspect reports network as per-node RX/TX totals and job-averaged rates (stats.variance.by_node), not per interface. The export carries no GPU type or job metadata.",
