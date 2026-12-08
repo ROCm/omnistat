@@ -16,7 +16,7 @@ allowedPrompts:
 
 # Job Monitoring
 
-Run a SLURM job under Omnistat user-mode collection on every node and GPU of its allocation, from one node to hundreds, at the level of detail the question needs, and prove that the database it produced is complete. The outcome is a finished job that passes the checklist in section 3, and a line in `omnistat-passes.txt` that records what was collected and where the database is.
+Run an HPC or AI job under Omnistat user-mode collection on every node and GPU of its SLURM allocation, from one node to hundreds, at the level of detail the question needs, and prove that the database it produced is complete. The outcome is a finished job that passes the checklist in section 3, and a line in `omnistat-passes.txt` that records what was collected and where the database is.
 
 **When to use this vs omnistat-job-report / omnistat-job-analysis.** This skill produces data: it picks what to collect, writes or fixes the job script, and validates the collection. Once a database exists, **omnistat-job-report** gives a factual snapshot of it and **omnistat-job-analysis** diagnoses why the job behaved as it did. Their findings decide what the next pass collects, and that pass comes back here (section 5).
 

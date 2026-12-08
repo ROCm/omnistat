@@ -1,6 +1,6 @@
 ---
 name: omnistat-job-analysis
-description: Analyzes why an HPC job behaved as it did from the telemetry Omnistat recorded on every node and AMD GPU of the job, from one node to hundreds, as per-node and per-GPU time series in an Omnistat database (VictoriaMetrics or Prometheus, port 9090 by default) or a CSV export from omnistat-query --export, explored with omnistat-inspect one hypothesis at a time. Use it, whether or not the user names Omnistat, to diagnose a multi-node job, or any job whose node and GPU telemetry was recorded (bottlenecks, the node or GPU that holds the others back, load imbalance, throttling, network or hardware issues), explain anomalies, compare a degraded job against a healthy baseline or a run at another scale, or open an archived Omnistat database directory for querying. For a plain factual report card of what a job did, use omnistat-job-report instead. To run a job under Omnistat or fix a collection, use omnistat-job-monitoring.
+description: Analyzes why a GPU job behaved as it did from the telemetry Omnistat recorded on every node and AMD GPU of the job, from one node to hundreds, as per-node and per-GPU time series in an Omnistat database (VictoriaMetrics or Prometheus, port 9090 by default) or a CSV export from omnistat-query --export, explored with omnistat-inspect one hypothesis at a time. Use it, whether or not the user names Omnistat, to diagnose a multi-node job, or any job whose node and GPU telemetry was recorded (bottlenecks, the node or GPU that holds the others back, load imbalance, throttling, network or hardware issues), explain anomalies, compare a degraded job against a healthy baseline or a run at another scale, or open an archived Omnistat database directory for querying. For a plain factual report card of what a job did, use omnistat-job-report instead. To run a job under Omnistat or fix a collection, use omnistat-job-monitoring.
 allowedPrompts:
   - tool: Bash
     prompt: check for running victoriametrics
@@ -24,9 +24,9 @@ allowedPrompts:
 
 # Job Analysis
 
-Analyze the GPU and node telemetry Omnistat collected on every node and GPU of an HPC/AI job, from one node to hundreds. This skill guides you through a top-down, hypothesis-driven analysis of job performance, driven primarily by the `omnistat-inspect` CLI tool.
+Analyze the GPU and node telemetry Omnistat collected on every node and GPU of an HPC or AI job, from one node to hundreds. This skill guides you through a top-down, hypothesis-driven analysis of job performance, driven primarily by the `omnistat-inspect` CLI tool.
 
-**Target audience:** HPC engineers, AI/ML researchers, system administrators investigating job performance, GPU health, and resource utilization.
+**Target audience:** Application developers, researchers and system administrators investigating job performance, GPU health, and resource utilization.
 
 **What the analysis produces:** A structured report identifying performance bottlenecks, hardware issues, resource utilization patterns, and anomalies -- with all findings backed by data.
 
@@ -84,7 +84,7 @@ Follow this top-down, hypothesis-driven workflow. Each phase builds on the previ
 
 **Do not assume what the workload is.** Unless the user tells you the application name, or annotations/metadata explicitly identify it, treat the workload as unknown. Describe what the telemetry shows (e.g., "the GPUs spend ~40% of wall-clock idle between compute phases, each phase ~90s long") rather than what you think it means (e.g., "this is a training workload doing forward/backward passes"). Note: GPU utilization naturally sits near 0% or near 100%, so simply calling it "bimodal" is not an insight — quantify the idle fraction or phase structure instead. If you need to speculate, label it clearly as a hypothesis.
 
-**Do not assume the workload is homogeneous.** A single HPC job may run different tasks on different nodes or GPUs. Some nodes may run data loading, others may run compute, others may handle communication. VRAM differences across GPUs, utilization variance across nodes, or non-uniform network traffic are signals of heterogeneity, not necessarily problems. Before reporting "imbalance" as a finding, consider whether the workload is intentionally heterogeneous.
+**Do not assume the workload is homogeneous.** A single job may run different tasks on different nodes or GPUs. Some nodes may run data loading, others may run compute, others may handle communication. VRAM differences across GPUs, utilization variance across nodes, or non-uniform network traffic are signals of heterogeneity, not necessarily problems. Before reporting "imbalance" as a finding, consider whether the workload is intentionally heterogeneous.
 
 **Report what you observe, not what you expect.** If a metric looks unusual, describe the observation and its magnitude. Do not assume it is a problem unless you have evidence of impact (e.g., on runtime, throughput, or health). An observation like "5% of GPUs use 10x more VRAM than the rest" is a fact; "there is a memory imbalance problem" is an interpretation that may be wrong.
 
