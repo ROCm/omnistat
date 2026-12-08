@@ -555,5 +555,5 @@ Python applications can use the `requests` library to report FOM values natively
 
 | Node Metric             | Description                          |
 | :---------------------- | :----------------------------------- |
-| `omnistat_fom`          | Application-supplied figure of merit value. Labels: `instance`, `name`. |
+| `omnistat_fom`          | Application-supplied figure of merit value. Labels: `instance`, `user`, `name`. |
 
