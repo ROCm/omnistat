@@ -397,8 +397,8 @@ class QueryMetrics:
         self.HOSTMETRICS = [
             {
                 "metric": "omnistat_host_cpu_aggregate_core_utilization",
-                "title": "Host CPU Core Utilization (%)",
-                "title_short": "CPU Utilization (%)",
+                "title": "Host CPU Busy Cores",
+                "title_short": "CPU Busy Cores",
             },
             {
                 "metric": "omnistat_host_mem_utilization",
@@ -1282,7 +1282,7 @@ class QueryMetrics:
             Story.append(Spacer(1, 0.2 * inch))
 
             data = []
-            data.append(["", "CPU Utilization (%)", "", "Memory Use (%)", ""])
+            data.append(["", "CPU Busy Cores", "", "Memory Use (%)", ""])
             if self.hostDataIO:
                 data[0].append("I/O Data Totals")
             data.append(["# CPUs", "Max", "Mean", "Max", "Mean"])
@@ -1399,7 +1399,7 @@ class QueryMetrics:
                 label=None,
             )
 
-            plt.title("Host CPU Utilization")
+            plt.title("Host CPU Busy Cores")
             plt.grid()
             ax = plt.gca()
 

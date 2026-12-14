@@ -53,6 +53,25 @@ logger = logging.getLogger(__name__)
 CACHE_FILENAME = ".omnistat-cache.pkl"
 CACHE_VERSION = 1
 
+# omnistat-query --export sums the Proc IO counters over each node's processes;
+# its process inventory holds each process's total in these columns.
+PROC_IO_COLUMNS = {
+    "omnistat_host_io_read_total_bytes": "read_bytes",
+    "omnistat_host_io_write_total_bytes": "write_bytes",
+}
+
+# series_rollups functions other than increase, increase_pure and integrate, on a series' rows in the window.
+_ROLLUPS = {
+    "delta_prometheus": lambda ts, values: values[-1] - values[0],
+    # Last minus first row, a drop read as a restart from zero.
+    "increase_prometheus": lambda ts, values: np.where(np.diff(values) >= 0, np.diff(values), values[1:]).sum(),
+    "last_over_time": lambda ts, values: values[-1],
+    "max_over_time": lambda ts, values: values.max(),
+    "min_over_time": lambda ts, values: values.min(),
+    "count_over_time": lambda ts, values: len(values),
+    "tfirst_over_time": lambda ts, values: ts[0],
+}
+
 
 class CsvDataSource(DataSource):
     """DataSource backed by ``omnistat-query --export`` CSV files."""
@@ -66,7 +85,12 @@ class CsvDataSource(DataSource):
         self._series: list[dict] = []
         self._csv_start: datetime | None = None
         self._csv_end: datetime | None = None
+        self._proc_io_warned = False
         self._load_all()
+
+    def source_id(self) -> str:
+        # Cached results are keyed on the source: a re-export must change it.
+        return f"csv:{os.path.abspath(self.csv_dir)}:{self._files_key[:16]}"
 
     # -- Caching ---------------------------------------------------------
 
@@ -126,7 +150,7 @@ class CsvDataSource(DataSource):
             raise FileNotFoundError(f"No CSV files found in {self.csv_dir}")
 
         path = self._cache_path()
-        key = self._cache_key(files)
+        key = self._files_key = self._cache_key(files)
         if self._load_cache(path, key):
             return
 
@@ -268,6 +292,65 @@ class CsvDataSource(DataSource):
         )
         return results
 
+    def series_rollups(self, metric, func, since=None, end_pad=0.0):
+        """``func`` on each series' rows in the window.
+
+        ``increase`` and ``increase_pure``, the same here, count from the
+        series' last row before the window, or from zero without one, and sum
+        its restarts. ``integrate`` holds each value to the next row or the
+        window's end, and the row before the window from its start.
+        """
+        t0 = time.monotonic()
+        begin = (since or self.start_time).timestamp()
+        end = self.end_time.timestamp() + end_pad
+        out = []
+        for s in self._iter_metric(metric):
+            ts, values = s["timestamps"], s["values"]
+            keep = (ts >= begin) & (ts <= end)
+            if not keep.any():
+                continue
+            before = values[ts < begin][-1:]
+            if func in ("increase", "increase_pure"):
+                values = np.concatenate((before if len(before) else [0.0], values[keep]))
+                value = _ROLLUPS["increase_prometheus"](None, values)
+            elif func == "integrate":
+                value = before.sum() * (ts[keep][0] - begin) + np.sum(values[keep] * np.diff(ts[keep], append=end))
+            else:
+                value = _ROLLUPS[func](ts[keep], values[keep])
+            out.append((s["metric"], float(value)))
+        self.ledger.record(f"csv:{func}({metric})", "n/a", time.monotonic() - t0, len(out))
+        return out
+
+    def counter_series(self, metric, step):
+        """Proc IO totals from the export's process inventory: one series per node, from 0 to its sum.
+
+        The export's per-node sums fall as processes exit. The inventory covers
+        the whole export, so a narrower window gets no totals. Exports without
+        an inventory (older ones have one column per process) are read as other counters.
+        """
+        column = PROC_IO_COLUMNS.get(metric)
+        if column is None or self._proc_io_totals is None:
+            return super().counter_series(metric, step)
+        if self.start_time > self._csv_start or self.end_time < self._csv_end:
+            if not self._proc_io_warned:
+                logger.warning("Proc IO totals left out: the process inventory covers the whole export only")
+                self._proc_io_warned = True
+            return []
+        start, end = self.start_time.timestamp(), self.end_time.timestamp()
+        return [
+            {"metric": {"__name__": metric, "instance": node}, "values": [[start, "0"], [end, str(total)]]}
+            for node, total in self._proc_io_totals[column].items()
+        ]
+
+    @functools.cached_property
+    def _proc_io_totals(self) -> pd.DataFrame | None:
+        """Per node, the sums of the process inventory's byte columns; None without an inventory."""
+        paths = glob.glob(os.path.join(self.csv_dir, "*host-proc-io-inventory.csv"))
+        if paths:
+            frames = (pd.read_csv(p, usecols=["instance", *PROC_IO_COLUMNS.values()]) for p in paths)
+            return pd.concat(frames).groupby("instance").sum()
+        return None
+
     def label_values(self, label, metric=None, match_filters=None, start=None, end=None):
         # ``start``/``end`` are accepted for signature parity with the TSDB
         # backend but ignored: a CSV export has no server-side time window, so
@@ -319,6 +402,7 @@ class CsvDataSource(DataSource):
         self.jobid = jobid
         self.start_time = self._csv_start
         self.end_time = self._csv_end
+        self.end_is_last_sample = True
         if self.start_time is None:
             return False
 
@@ -386,11 +470,8 @@ class CsvDataSource(DataSource):
         relevant = sorted(n for n in names if n.startswith(("rocm_", "omnistat_", "rmsjob_")))
         hosts = sorted({s["metric"]["instance"] for s in self._series if s["metric"].get("instance")})
 
-        rmsjob = [
-            {"metric": s["metric"], "values": self._to_tsdb_values(s["timestamps"], s["values"])}
-            for s in self._iter_metric("rmsjob_info")
-        ]
-        jobs = build_jobs_summary(rmsjob)
+        samples = [(s["metric"], float(t)) for s in self._iter_metric("rmsjob_info") for t in s["timestamps"][[0, -1]]]
+        jobs = build_jobs_summary(samples)
 
         return {
             "num_jobs": len(jobs),

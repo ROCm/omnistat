@@ -59,6 +59,7 @@ class JobContext:
     start_time: datetime
     end_time: datetime
     sampling_interval: float | None
+    end_is_last_sample: bool = False
 
     def to_dict(self) -> dict:
         return {
@@ -66,6 +67,7 @@ class JobContext:
             "start_time": self.start_time.isoformat(),
             "end_time": self.end_time.isoformat(),
             "sampling_interval": self.sampling_interval,
+            "end_is_last_sample": self.end_is_last_sample,
         }
 
     @classmethod
@@ -75,4 +77,5 @@ class JobContext:
             start_time=datetime.fromisoformat(data["start_time"]),
             end_time=datetime.fromisoformat(data["end_time"]),
             sampling_interval=data["sampling_interval"],
+            end_is_last_sample=data.get("end_is_last_sample", False),
         )

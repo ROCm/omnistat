@@ -25,10 +25,11 @@
 """Cross-invocation cache backed by plain-dict JSON files.
 
 :class:`JsonStore` writes one ``{jobid}.{kind}.json`` file per ``(jobid, kind)``
-under a directory. Each file holds ``{source_id, params, data}`` encoded with
-stdlib :mod:`json`. A read honours a cached entry only when ``source_id`` and
-``params`` both match, so the same jobid in different sources / params never
-collides and a bumped knob transparently triggers recomputation.
+under a directory. Each file holds ``{version, source_id, params, data}``
+encoded with stdlib :mod:`json`. A read honours a cached entry only when
+``version``, ``source_id`` and ``params`` all match, so the same jobid in
+different sources / params never collides, and a bumped knob or
+:data:`RESULTS_VERSION` transparently triggers recomputation.
 
 A single store serves every cached kind under one ``--cache-dir``:
 
@@ -45,6 +46,10 @@ from dataclasses import dataclass
 from typing import Any
 
 logger = logging.getLogger(__name__)
+
+# Bump when a change alters what inspect computes, so that entries written by an
+# earlier version miss.
+RESULTS_VERSION = 1
 
 
 @dataclass(frozen=True)
@@ -83,7 +88,7 @@ class JsonStore:
             return None
         if payload.get("source_id") != source_id:
             return None
-        if payload.get("params") != params:
+        if payload.get("params") != params or payload.get("version") != RESULTS_VERSION:
             return None
         return payload.get("data")
 
@@ -91,6 +96,7 @@ class JsonStore:
         self._write(
             self._path(jobid, kind),
             {
+                "version": RESULTS_VERSION,
                 "source_id": source_id,
                 "params": params,
                 "data": data,

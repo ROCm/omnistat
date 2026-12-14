@@ -67,6 +67,17 @@ KERNEL_COUNT_METRIC = "omnistat_kernel_dispatch_count"
 # Records the collector could not place in a retained time bin.
 KERNEL_LATE_METRICS = ("omnistat_kernel_late_records", "omnistat_kernel_dropped_dispatches")
 
+# RCCL tracing metric names (``enable_rccl_trace``). Like the kernel-trace
+# metrics these are optional-collector counters with no ``Metric`` row in
+# GAUGE_LIST / COUNTER_LIST.
+RCCL_COLLECTIVE_COUNT_METRIC = "omnistat_rccl_collective_count"
+RCCL_COLLECTIVE_BYTES_METRIC = "omnistat_rccl_collective_total_bytes"
+RCCL_COMM_CREATED_METRIC = "omnistat_rccl_comm_created_count"
+RCCL_COMM_INIT_DURATION_METRIC = "omnistat_rccl_comm_init_total_duration_ns"
+
+# Records the collector could not place in a retained time bin.
+RCCL_LATE_METRIC = "omnistat_rccl_late_records"
+
 
 class Metric(NamedTuple):
     """One gauge or counter metric tracked by the report.
@@ -100,7 +111,7 @@ GAUGE_LIST: tuple[Metric, ...] = (
     Metric("GPU", "HBM Temperature", "rocm_temperature_memory_celsius", "°C"),
     Metric("GPU", "xGMI read rate", "rocm_xgmi_total_read_kilobytes", "KiB/s"),
     Metric("GPU", "xGMI write rate", "rocm_xgmi_total_write_kilobytes", "KiB/s"),
-    Metric("Host", "CPU utilization", "omnistat_host_cpu_aggregate_core_utilization", "%"),
+    Metric("Host", "CPU busy cores", "omnistat_host_cpu_aggregate_core_utilization", "cores"),
     Metric("Host", "Memory available", "omnistat_host_mem_available_bytes", "bytes"),
     Metric("Network", "RX rate", "omnistat_network_rx_bytes", "B/s"),
     Metric("Network", "TX rate", "omnistat_network_tx_bytes", "B/s"),
@@ -145,6 +156,10 @@ COUNTER_METRICS: frozenset[str] = frozenset(
         "rocm_xgmi_total_write_kilobytes",
     }
 )
+
+# Units of hardware counter totals other than counts: rocprofiler-sdk derives
+# FETCH_SIZE and WRITE_SIZE as bytes / 1024.
+HARDWARE_COUNTER_UNITS: dict[str, str] = {"FETCH_SIZE": "KiB", "WRITE_SIZE": "KiB"}
 
 # Metrics for which series that are exactly 0 throughout the job are filtered
 # out of EVERY statistical computation (gauge mean/CV, per-node means,

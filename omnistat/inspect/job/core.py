@@ -127,12 +127,15 @@ class Job:
         """
         use_store = store is not None and ds.supports_context_cache
         source_id = ds.source_id()
+        # An explicit interval (--interval) is a per-call override; it must not
+        # be persisted in the snapshot as though discovery had found it.
+        overridden = ds.sampling_interval is not None
         if use_store and not refresh:
             ctx = load_context(store, jobid, source_id)
             if ctx is not None:
                 return cls.from_context(ds, ctx, store=store, **kw)
         job = cls.discover(ds, jobid, store=store, **kw)
-        if job is not None and use_store and job.is_complete():
+        if job is not None and use_store and job.is_complete() and not overridden:
             save_context(store, job.context, source_id)
         return job
 
@@ -180,7 +183,7 @@ class Module:
         if self._store is None or not is_complete(self.ds):
             return self.build()
         key = (self.ds.jobid, self.name, self.ds.source_id())
-        params = self._params()
+        params = self._cache_params()
         hit = self._store.get(*key, params=params)
         if hit is not None:
             return hit
@@ -191,6 +194,23 @@ class Module:
     def _params(self) -> dict[str, Any]:
         return {k: getattr(self.p, k) for k in self.param_defaults}
 
+    def _cache_params(self) -> dict[str, Any]:
+        """Module knobs plus the window, sampling interval and step they were computed over.
+
+        A cached result is only valid for that window and step, so a different
+        ``--start``/``--end`` or ``--interval`` must miss rather than be served
+        the earlier result.
+        """
+        ctx = self.ds.to_context().to_dict()
+        return {
+            **self._params(),
+            "start_time": ctx["start_time"],
+            "end_time": ctx["end_time"],
+            "sampling_interval": ctx["sampling_interval"],
+            "end_is_last_sample": ctx["end_is_last_sample"],
+            "step": self.ds.auto_step(),
+        }
+
     def build(self) -> Any:
         raise NotImplementedError
 
@@ -198,22 +218,12 @@ class Module:
     # Safe-query helpers
     # ------------------------------------------------------------------
 
-    def _try_query(self, metric, step, *, literal_filters=None, regex_filters=None, join=True):
-        """job_query that returns [] (and logs) instead of raising."""
+    def _try(self, fn, *args, **kwargs):
+        """``fn(*args, **kwargs)``, or [] (logged) when it raises."""
         try:
-            return self.ds.job_query(
-                metric, step, literal_filters=literal_filters, regex_filters=regex_filters, join=join
-            )
+            return fn(*args, **kwargs)
         except Exception as exc:
-            logger.warning("%s query failed: %s", metric, exc)
-            return []
-
-    def _try_label_values(self, label, *, metric=None):
-        """label_values that returns [] (and logs) instead of raising."""
-        try:
-            return self.ds.label_values(label, metric=metric)
-        except Exception as exc:
-            logger.warning("%s discovery failed: %s", label, exc)
+            logger.warning("%s%s failed: %s", fn.__name__, args, exc)
             return []
 
     @staticmethod
@@ -226,8 +236,8 @@ class Module:
             yield r.get("metric", {}), values
 
     def _fetch_series(self, name, step):
-        """job_query + drop-zero filter for DROP_ZERO_SERIES_METRICS."""
-        results = self.ds.job_query(name, step)
+        """stats_query + drop-zero filter for DROP_ZERO_SERIES_METRICS."""
+        results = self.ds.stats_query(name, step)
         if name in DROP_ZERO_SERIES_METRICS:
             results = compute.filter_zero_series(results)
         return results

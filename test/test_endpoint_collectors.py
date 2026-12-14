@@ -146,12 +146,15 @@ def assert_dispatches(metrics, expected):
 
     for label_set, values in metrics[METRIC_KERNEL_DISPATCH_COUNT].items():
         assert set(dict(label_set).keys()) == {"instance", "card", "kernel"}
-        assert all(v > 0 for v in values)
+        # Each series opens at zero, then counts.
+        assert values[0] == 0
+        assert all(v > 0 for v in values[1:])
         assert all(a <= b for a, b in zip(values, values[1:]))
 
     for label_set, values in metrics[METRIC_KERNEL_TOTAL_DURATION].items():
         assert set(dict(label_set).keys()) == {"instance", "card", "kernel"}
-        assert all(v > 0 for v in values)
+        assert values[0] == 0
+        assert all(v > 0 for v in values[1:])
 
     total = sum(v[-1] for v in metrics[METRIC_KERNEL_DISPATCH_COUNT].values())
     assert total == expected
@@ -214,7 +217,7 @@ class TestKernelTraceCollector:
         # ~1.5s across 0.5s bins should produce approximately 3 bins. Allowing
         # some extra bins related for server startup, which can be
         # inconsistent in some testing environments.
-        num_bins = len(next(iter(metrics[METRIC_KERNEL_DROPPED].values())))
+        num_bins = len(next(iter(metrics[METRIC_KERNEL_DROPPED].values()))) - 1  # minus the opening zero
         assert 3 <= num_bins <= 9
 
     @requires_tracing
