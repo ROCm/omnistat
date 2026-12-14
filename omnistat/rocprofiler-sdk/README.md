@@ -96,6 +96,10 @@ it: registration alone is what makes the application's queues visible to counter
 collection. This reproduces what ROCProfiler v1 provided through
 `HSA_TOOLS_LIB`, which is no longer available in ROCm 10.
 
+It also sets `ROCPROFILER_ONDEMAND_QUEUE=1` (unless already set), so that the
+registration does not open an unused queue on every GPU the process can see. The
+variable is honored from ROCm 7.2.1 onward.
+
 ### Requirements
 
 - ROCm with ROCProfiler-SDK
