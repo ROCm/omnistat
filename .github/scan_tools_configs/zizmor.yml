@@ -9,12 +9,6 @@
 #
 # This file defines the complete scanner policy;
 # Keep repository-specific suppressions and tuning here.
-<<<<<<< CURRENT (omnistat)
-#
-# Add rule-specific settings and suppressions under `rules:`.
-
-rules: {}
-=======
 #
 # Zizmor has no ignore file. Suppress a finding with:
 #
@@ -32,4 +26,3 @@ rules: {}
 # Add rule-specific settings and suppressions under `rules:`.
 
 rules: {}
->>>>>>> TEMPLATE (new)
