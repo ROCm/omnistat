@@ -27,8 +27,8 @@
 # Receives two parallel streams per flush from the rocprofiler-sdk trace library
 # (positional arrays, POSTed to /rccl_trace):
 #
-#   collectives: [gpu_id, op, count, dtype, comm, ts]
-#   comms:       [gpu_id, op, comm, nranks, h_start, h_end]   (creation only)
+#   collectives: [kfd_id, op, count, dtype, comm, ts]
+#   comms:       [kfd_id, op, comm, nranks, h_start, h_end]   (creation only)
 #
 # The RCCL API call (collectives) carries the semantics (op/size/datatype). This
 # variant records EXACT enumeration only — collective counts and logical bytes,
@@ -50,7 +50,7 @@ import threading
 import orjson
 from flask import Flask, request
 
-from omnistat.collector_trace_base import BinnedTraceCollector
+from omnistat.collector_trace_base import NO_GPU_LABELS, BinnedTraceCollector
 
 # ncclDataType_t enum -> (name, bytes-per-element). From rccl.h.
 NCCL_DTYPE = {
@@ -126,10 +126,10 @@ class RcclTrace(BinnedTraceCollector):
 
         # Bin series; each owns its per-bin deltas and running totals.
         #   collective semantics (EXACT, no duration):
-        #     key:   (gpu_id, collective, datatype, size_bucket, comm_size)
+        #     key:   (kfd_id, collective, datatype, size_bucket, comm_size)
         #     value: [count, bytes]
         #   comm creation:
-        #     key:   (gpu_id, nranks label)
+        #     key:   (kfd_id, nranks label)
         #     value: [count, init_ns]
         self.__collective_ts = self._new_series()
         self.__comm_ts = self._new_series()
@@ -201,7 +201,7 @@ class RcclTrace(BinnedTraceCollector):
         # see the module docstring. A late create still registers its nranks
         # above, so collectives keep resolving comm_size even when its own
         # count is dropped.
-        for gpu_id, op, comm, nranks, h_start, h_end in comms:
+        for kfd_id, op, comm, nranks, h_start, h_end in comms:
             if op not in COMM_CREATE_OPS:
                 continue
             self.__comm_nranks[comm] = nranks
@@ -209,13 +209,13 @@ class RcclTrace(BinnedTraceCollector):
             if not self._in_window(end_bin, comm_first, comm_last):
                 self._late_records += 1
                 continue
-            delta = self.__comm_ts.bins[end_bin][(gpu_id, self._intern(nranks_label(nranks)))]
+            delta = self.__comm_ts.bins[end_bin][(kfd_id, self._intern(nranks_label(nranks)))]
             delta[0] += 1
             delta[1] += h_end - h_start
 
         # 2) Collectives: record EXACT semantics (count, bytes). Enumeration
         # only — no GPU duration, which would require the kernel join.
-        for gpu_id, op, count, dtype, comm, ts in collectives:
+        for kfd_id, op, count, dtype, comm, ts in collectives:
             end_bin = self._bin_for(ts)
             if not self._in_window(end_bin, first_bin, last_bin):
                 self._late_records += 1
@@ -224,7 +224,7 @@ class RcclTrace(BinnedTraceCollector):
             dname, dsize = NCCL_DTYPE.get(dtype, (f"dtype{dtype}", 0))
             sbucket = self._intern(size_bucket(count * dsize))
             key = (
-                gpu_id,
+                kfd_id,
                 collective,
                 self._intern(dname),
                 sbucket,
@@ -241,11 +241,11 @@ class RcclTrace(BinnedTraceCollector):
         # where the last push left off.
         for interval_bin, keys in collective_bins:
             for key, delta in keys.items():
-                gpu_id, collective, dtype, sbucket, comm_size = key
+                kfd_id, collective, dtype, sbucket, comm_size = key
                 total = collective_running[key]
                 total[0] += delta[0]
                 total[1] += delta[1]
-                labels = f'{label_defaults},card="{gpu_id}",collective="{collective}",datatype="{dtype}",size_bucket="{sbucket}",comm_size="{comm_size}"'
+                labels = f'{label_defaults},{self._gpu_labels.get(kfd_id, NO_GPU_LABELS)},collective="{collective}",datatype="{dtype}",size_bucket="{sbucket}",comm_size="{comm_size}"'
                 yield f"omnistat_rccl_collective_count{{{labels}}} {total[0]} {interval_bin}".encode()
                 yield b"\n"
                 yield f"omnistat_rccl_collective_total_bytes{{{labels}}} {total[1]} {interval_bin}".encode()
@@ -257,11 +257,11 @@ class RcclTrace(BinnedTraceCollector):
 
         for interval_bin, keys in comm_bins:
             for key, delta in keys.items():
-                gpu_id, nranks = key
+                kfd_id, nranks = key
                 total = comm_running[key]
                 total[0] += delta[0]
                 total[1] += delta[1]
-                labels = f'{label_defaults},card="{gpu_id}",nranks="{nranks}"'
+                labels = f'{label_defaults},{self._gpu_labels.get(kfd_id, NO_GPU_LABELS)},nranks="{nranks}"'
                 yield f"omnistat_rccl_comm_created_count{{{labels}}} {total[0]} {interval_bin}".encode()
                 yield b"\n"
                 yield f"omnistat_rccl_comm_init_total_duration_ns{{{labels}}} {total[1]} {interval_bin}".encode()

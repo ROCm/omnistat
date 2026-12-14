@@ -27,8 +27,8 @@
 Implements an info metric to log execution details including sampling mode, schema,
 code version, and intervals in user mode.  Examples:
 
-omnistat_info{mode="system",schema="1.0",version="1.9.0"} 1.0
-omnistat_info{mode="user",schema="1.0",version="1.9.0",interval_secs="1",push_interval_secs="300"} 1.0
+omnistat_info{mode="system",schema="1.1",version="1.9.0"} 1.0
+omnistat_info{mode="user",schema="1.1",version="1.9.0",interval_secs="1",push_interval_secs="300"} 1.0
 """
 
 import configparser
@@ -50,7 +50,7 @@ class INFO(Collector):
         logging.debug(f"Initializing {self.__class__.__name__} data collector")
 
         self.__version = utils.getVersion(includeGitSHA=False)
-        self.__schema = 1.0
+        self.__schema = 1.1
 
         self.__mode = config["omnistat.internal"]["mode"]
         self.__interval = config["omnistat.internal"]["interval_secs"]

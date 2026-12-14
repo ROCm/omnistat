@@ -31,7 +31,7 @@ import time
 from prometheus_client import CollectorRegistry, Gauge, generate_latest
 
 from omnistat.collector_base import Collector
-from omnistat.utils import get_amdsmi_module
+from omnistat.utils import get_amdsmi_module, gpu_index_mapping_based_on_guids
 
 # Shared amdsmi module
 smi = get_amdsmi_module()
@@ -59,6 +59,7 @@ class ROCMEvents(Collector):
 
         self.__prefix = "rocm_"
         self.__events = []
+        self.__indexMapping = {}
         self.__desiredEventTypes = [smi.AmdSmiEvtNotificationType.THERMAL_THROTTLE]
 
         try:
@@ -68,7 +69,9 @@ class ROCMEvents(Collector):
                 sys.exit(1)
             else:
                 self.__numGpus = len(devices)
-                for device in devices:
+                self.__guidMapping = {}
+                for index, device in enumerate(devices):
+                    self.__guidMapping[index] = smi.amdsmi_get_gpu_kfd_info(device)["kfd_id"]
                     self.__events.append(smi.AmdSmiEventReader(device, self.__desiredEventTypes))
         except smi.AmdSmiException as e:
             logging.error("unable to get processor handles")
@@ -96,18 +99,27 @@ class ROCMEvents(Collector):
     def registerMetrics(self):
         """Register metrics of interest"""
 
+        # resolve card labels from sysfs topology, matching the SMI collectors
+        self.__indexMapping = gpu_index_mapping_based_on_guids(self.__guidMapping, self.__numGpus)
+
         metricName = self.__prefix + "throttle_events"
-        self.__GPUmetrics["throttle_events"] = Gauge(metricName, "# of throttling events detected", labelnames=["card"])
+        self.__GPUmetrics["throttle_events"] = Gauge(
+            metricName, "# of throttling events detected", labelnames=["card", "kfd_id"]
+        )
         logging.info("--> [registered] %s (gauge)" % metricName)
         for gpu in range(self.__numGpus):
-            self.__GPUmetrics["throttle_events"].labels(card=gpu).set(0)
+            self.__GPUmetrics["throttle_events"].labels(
+                card=self.__indexMapping[gpu], kfd_id=self.__guidMapping[gpu]
+            ).set(0)
             self.__throttle_count.append(0)
         return
 
     def updateMetrics(self):
         """Update registered metrics of interest"""
         for gpu in range(self.__numGpus):
-            self.__GPUmetrics["throttle_events"].labels(card=gpu).set(self.__throttle_count[gpu])
+            self.__GPUmetrics["throttle_events"].labels(
+                card=self.__indexMapping[gpu], kfd_id=self.__guidMapping[gpu]
+            ).set(self.__throttle_count[gpu])
         return
 
     # --------------------------------------------------------------------------------------

@@ -98,14 +98,15 @@ static void rccl_comm_args(uint32_t op, rocprofiler_callback_tracing_rccl_api_da
 //   hip ordinal  index into the process's *visible* devices (0..ndev-1). What
 //                ncclCommCuDevice() and hipGetDevice() return, and what
 //                ncclCommInitAll's devlist holds. Renumbered by device masking.
-//   gpu id       the physical id the kernel-dispatch stream reports
-//                (rocprofiler's logical_node_type_id). Unaffected by masking.
+//   kfd id       the KFD identifier of the device, as reported by rocprofiler
+//                and the kernel-dispatch stream. Unaffected by masking, and
+//                the same value in every process on the node.
 //
 // Under ROCR_VISIBLE_DEVICES the two diverge -- a rank pinned to one GPU sees
-// ordinal 0 whatever its physical id -- so an ordinal is always translated
+// ordinal 0 whatever device it holds -- so an ordinal is always translated
 // before it reaches the wire.
 
-// gpu id for a hip ordinal, or the ordinal itself if it cannot be translated.
+// KFD id for a hip ordinal, or 0 when it cannot be translated.
 //
 // The mapping is matched by PCI location (see pci_key): rocprofiler enumerates
 // every GPU on the node while HIP sees only the visible ones, so the two lists
@@ -114,44 +115,42 @@ static void rccl_comm_args(uint32_t op, rocprofiler_callback_tracing_rccl_api_da
 // Built on first use rather than in Tracer::initialize(): calling HIP APIs
 // during rocprofiler's tool_init, while HIP is still starting up, silently
 // breaks kernel-dispatch tracing. By the time an RCCL callback fires HIP is up.
-static int gpu_id_for_ordinal(const Tracer* tracer, int hip_ordinal) {
+static int kfd_id_for_ordinal(const Tracer* tracer, int hip_ordinal) {
     static const std::vector<uint32_t> table = [tracer] {
         int num_devices = 0;
         (void) hipGetDeviceCount(&num_devices);
 
         int untranslated = 0;
-        std::vector<uint32_t> gpu_ids(num_devices > 0 ? num_devices : 0, 0);
+        // Unmatched devices keep the initial 0: the KFD reserves it for CPU
+        // nodes, so it reads as "unidentified" instead of naming a real GPU.
+        std::vector<uint32_t> kfd_ids(num_devices > 0 ? num_devices : 0, 0);
         for (int device = 0; device < num_devices; ++device) {
-            // Start from the ordinal, so a device that cannot be matched below
-            // falls back to it rather than to 0, which is a real gpu id.
-            gpu_ids[device] = static_cast<uint32_t>(device);
-
             hipDeviceProp_t prop{};
             (void) hipGetDeviceProperties(&prop, device);
-            auto match = tracer->gpu_id_by_pci.find(
+            auto match = tracer->kfd_id_by_pci.find(
                 pci_key(static_cast<uint32_t>(prop.pciDomainID),
                         static_cast<uint32_t>(prop.pciBusID),
                         static_cast<uint32_t>(prop.pciDeviceID)));
-            if (match != tracer->gpu_id_by_pci.end()) {
-                gpu_ids[device] = match->second;
+            if (match != tracer->kfd_id_by_pci.end()) {
+                kfd_ids[device] = match->second;
             } else {
                 ++untranslated;
             }
         }
 
         if (log::level() >= log::Level::Info && untranslated > 0) {
-            log::message("could not translate {} of {} hip devices to a gpu id; "
-                         "rccl records carry the ordinal instead",
+            log::message("could not translate {} of {} hip devices to a kfd id; "
+                         "their rccl records stay unidentified",
                          untranslated, num_devices);
         }
 
-        return gpu_ids;
+        return kfd_ids;
     }();
 
     if (hip_ordinal >= 0 && static_cast<size_t>(hip_ordinal) < table.size()) {
         return static_cast<int>(table[hip_ordinal]);
     }
-    return hip_ordinal;
+    return 0;
 }
 
 
@@ -174,16 +173,16 @@ static int comm_hip_ordinal(uintptr_t comm) {
     return hip_ordinal;
 }
 
-// gpu id for a call made on `comm`, falling back to the calling thread's current
+// KFD id for a call made on `comm`, falling back to the calling thread's current
 // device when the communicator cannot be queried -- either RCCL is too old to
 // export ncclCommCuDevice, or the op yielded no handle (rccl_comm_args leaves
 // comm zero when a create op's output pointer is null).
-static int gpu_id_for_comm(const Tracer* tracer, uintptr_t comm) {
+static int kfd_id_for_comm(const Tracer* tracer, uintptr_t comm) {
     int hip_ordinal = comm_hip_ordinal(comm);
     if (hip_ordinal < 0) {
         hipGetDevice(&hip_ordinal);
     }
-    return gpu_id_for_ordinal(tracer, hip_ordinal);
+    return kfd_id_for_ordinal(tracer, hip_ordinal);
 }
 
 // Communicator CREATE ops. Teardown (Destroy/Abort/Finalize) is deliberately
@@ -240,17 +239,17 @@ void rccl_api_callback(rocprofiler_callback_tracing_record_t record,
 
             // ncclCommInitAll is single-process multi-GPU: one call creates ndev
             // comms across ndev devices. Emit one row per device, attributed to that
-            // device's gpu_id (agent id order == device order), nranks = ndev.
+            // device's KFD id (agent id order == device order), nranks = ndev.
             if (record.operation == ROCPROFILER_RCCL_API_ID_ncclCommInitAll) {
                 int ndev = data->args.ncclCommInitAll.ndev;
                 const int* devlist = data->args.ncclCommInitAll.devlist;
                 ncclComm_t* comms = data->args.ncclCommInitAll.comms;
                 for (int i = 0; i < ndev; ++i) {
-                    int gpu_id = gpu_id_for_ordinal(tracer, devlist ? devlist[i] : i);
+                    int kfd_id = kfd_id_for_ordinal(tracer, devlist ? devlist[i] : i);
                     uintptr_t comm = comms ? reinterpret_cast<uintptr_t>(comms[i]) : 0;
                     std::string element;
                     fmt::format_to(std::back_inserter(element), "[{},\"{}\",{},{},{},{}]",
-                                   gpu_id, op_sv, comm, ndev, h_start, h_end);
+                                   kfd_id, op_sv, comm, ndev, h_start, h_end);
                     tracer->rccl_add_comm(element);
                 }
                 return;
@@ -278,12 +277,12 @@ void rccl_api_callback(rocprofiler_callback_tracing_record_t record,
                 }
             }
 
-            int gpu_id = gpu_id_for_comm(tracer, comm);
+            int kfd_id = kfd_id_for_comm(tracer, comm);
 
-            // Element: [gpu_id, "op", comm, nranks, h_start, h_end]
+            // Element: [kfd_id, "op", comm, nranks, h_start, h_end]
             std::string element;
             fmt::format_to(std::back_inserter(element), "[{},\"{}\",{},{},{},{}]",
-                           gpu_id, op_sv, comm, nranks, h_start, h_end);
+                           kfd_id, op_sv, comm, nranks, h_start, h_end);
             tracer->rccl_add_comm(element);
             return;
         }
@@ -348,14 +347,14 @@ void rccl_api_callback(rocprofiler_callback_tracing_record_t record,
         rocprofiler_query_callback_tracing_kind_operation_name(ROCPROFILER_CALLBACK_TRACING_RCCL_API,
                                                                record.operation, &op_name, &op_len);
 
-        int gpu_id = gpu_id_for_comm(tracer, reinterpret_cast<uintptr_t>(comm));
+        int kfd_id = kfd_id_for_comm(tracer, reinterpret_cast<uintptr_t>(comm));
 
         rocprofiler_timestamp_t ts = 0;
         rocprofiler_get_timestamp(&ts);
 
-        // Element: [gpu_id, "op", count, dtype, comm, ts]
+        // Element: [kfd_id, "op", count, dtype, comm, ts]
         std::string element;
-        fmt::format_to(std::back_inserter(element), "[{},\"{}\",{},{},{},{}]", gpu_id,
+        fmt::format_to(std::back_inserter(element), "[{},\"{}\",{},{},{},{}]", kfd_id,
                        op_name ? std::string(op_name, op_len) : std::string("?"), count, dtype,
                        reinterpret_cast<uintptr_t>(comm), ts);
         tracer->rccl_add_collective(element);

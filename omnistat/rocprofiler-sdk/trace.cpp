@@ -160,7 +160,7 @@ int Tracer::initialize() {
     // enabled — an RCCL-only job pays none of this.
     if (kernel_enabled_) {
         for (const auto& agent : rocp_agents) {
-            gpu_id_by_agent[agent.id.handle] = agent.logical_node_type_id;
+            kfd_id_by_agent[agent.id.handle] = agent.gpu_id;
         }
 
         auto code_object_ops = std::vector<rocprofiler_tracing_operation_t>{
@@ -194,13 +194,12 @@ int Tracer::initialize() {
     // thread (no kernel-dispatch join), POSTed by the flush thread on its
     // interval or when the accumulator fills.
     if (rccl_enabled_) {
-        // Capture the rocprofiler half of the gpu-id mapping now. The HIP half is
+        // Capture the rocprofiler half of the kfd-id mapping now. The HIP half is
         // deferred to first use in the RCCL callback: calling HIP APIs during
         // tool_init, while HIP is still starting up, silently breaks
         // kernel-dispatch tracing.
         for (const auto& agent : rocp_agents) {
-            gpu_id_by_pci[pci_key_from_location(agent.domain, agent.location_id)] =
-                agent.logical_node_type_id;
+            kfd_id_by_pci[pci_key_from_location(agent.domain, agent.location_id)] = agent.gpu_id;
         }
 
         const auto& rccl_ops = rccl_traced_operations();

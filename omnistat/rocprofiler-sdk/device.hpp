@@ -36,15 +36,18 @@ namespace omnistat {
 
 class DeviceSampler {
   public:
-    DeviceSampler(rocprofiler_agent_id_t agent);
+    DeviceSampler(rocprofiler_agent_id_t agent, uint64_t kfd_id);
 
     void start(const std::vector<std::string>& counters);
     void stop();
 
     std::vector<double> sample();
 
+    uint64_t kfd_id() const { return kfd_id_; }
+
   private:
     rocprofiler_agent_id_t agent_ = {};
+    uint64_t kfd_id_ = 0;
 
     rocprofiler_context_id_t ctx_ = {.handle = 0};
     rocprofiler_profile_config_id_t profile_ = {.handle = 0};

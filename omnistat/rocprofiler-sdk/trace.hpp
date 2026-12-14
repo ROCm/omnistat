@@ -87,18 +87,18 @@ class Tracer {
     int initialize();
 
     // Kernel-dispatch stream: the code-object callback fills kernel_names; the
-    // dispatch callback reads it plus gpu_id_by_agent to format records, then
+    // dispatch callback reads it plus kfd_id_by_agent to format records, then
     // POSTs them via kernel_flush().
     std::unordered_map<rocprofiler_kernel_id_t, std::string> kernel_names = {};
-    std::unordered_map<uint64_t, uint32_t> gpu_id_by_agent = {};
+    std::unordered_map<uint64_t, uint32_t> kfd_id_by_agent = {};
 
     bool kernel_flush(std::string_view data, size_t num_records);
 
-    // RCCL stream: the RCCL-API callback resolves a gpu id via gpu_id_by_pci,
+    // RCCL stream: the RCCL-API callback resolves a KFD id via kfd_id_by_pci,
     // its records carry no agent handle, only a HIP device ordinal. Then
     // appends one positional-array element per call. These run on the app's own
     // threads, concurrently with the drain.
-    std::unordered_map<uint64_t, uint32_t> gpu_id_by_pci = {};
+    std::unordered_map<uint64_t, uint32_t> kfd_id_by_pci = {};
 
     void rccl_add_collective(std::string_view element);
     void rccl_add_comm(std::string_view element);

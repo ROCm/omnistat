@@ -77,7 +77,8 @@ size_t get_counter_size(rocprofiler_counter_id_t counter) {
     return size;
 }
 
-DeviceSampler::DeviceSampler(rocprofiler_agent_id_t agent) : agent_(agent) {
+DeviceSampler::DeviceSampler(rocprofiler_agent_id_t agent, uint64_t kfd_id)
+    : agent_(agent), kfd_id_(kfd_id) {
     ROCPROFILER_CALL(rocprofiler_create_context(&ctx_), "create context");
 
     ROCPROFILER_CALL(rocprofiler_configure_device_counting_service(
@@ -209,7 +210,8 @@ int tool_init(rocprofiler_client_finalize_t fini_func, void*) {
     }
 
     for (auto agent : agents) {
-        omnistat::samplers.push_back(std::make_shared<omnistat::DeviceSampler>(agent.id));
+        omnistat::samplers.push_back(
+            std::make_shared<omnistat::DeviceSampler>(agent.id, agent.gpu_id));
     }
 
     return 0;

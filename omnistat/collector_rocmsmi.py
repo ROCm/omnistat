@@ -30,16 +30,16 @@ collector. This data collector gathers statistics on a per GPU basis and exposes
 metrics with a "rocm" prefix with individual cards denoted by labels. The
 following example highlights example metrics for card 0:
 
-rocm_temperature_celsius{card="0",location="edge"} 41.0
-rocm_temperature_memory_celsius{card="0",location="hbm_0"} 46.0
-rocm_average_socket_power_watts{card="0"} 35.0
-rocm_energy_joules{card="0"} 2.6181130255356e+07
-rocm_sclk_clock_mhz{card="0"} 1502.0
-rocm_mclk_clock_mhz{card="0"} 1200.0
-rocm_vram_busy_percentage{card="0"} 22.0
-rocm_vram_total_bytes{card="0"} 3.4342961152e+010
-rocm_vram_used_percentage{card="0"} 0.0198
-rocm_utilization_percentage{card="0"} 0.0
+rocm_temperature_celsius{card="0",kfd_id="28511",location="edge"} 41.0
+rocm_temperature_memory_celsius{card="0",kfd_id="28511",location="hbm_0"} 46.0
+rocm_average_socket_power_watts{card="0",kfd_id="28511"} 35.0
+rocm_energy_joules{card="0",kfd_id="28511"} 2.6181130255356e+07
+rocm_sclk_clock_mhz{card="0",kfd_id="28511"} 1502.0
+rocm_mclk_clock_mhz{card="0",kfd_id="28511"} 1200.0
+rocm_vram_busy_percentage{card="0",kfd_id="28511"} 22.0
+rocm_vram_total_bytes{card="0",kfd_id="28511"} 3.4342961152e+010
+rocm_vram_used_percentage{card="0",kfd_id="28511"} 0.0198
+rocm_utilization_percentage{card="0",kfd_id="28511"} 0.0
 """
 
 import configparser
@@ -299,7 +299,7 @@ class ROCMSMI(Collector):
         version_metric = Gauge(
             self.__prefix + "version_info",
             "GPU versioning information",
-            labelnames=["card", "driver_ver", "vbios", "type", "serial"],
+            labelnames=["card", "kfd_id", "driver_ver", "vbios", "type", "serial"],
         )
         for i in range(self.__num_gpus):
             gpuLabel = self.__indexMapping[i]
@@ -321,6 +321,7 @@ class ROCMSMI(Collector):
 
             version_metric.labels(
                 card=gpuLabel,
+                kfd_id=guidMapping[i],
                 driver_ver=self.__gpuDriverVer,
                 vbios=vbios,
                 type=devtype,
@@ -499,7 +500,7 @@ class ROCMSMI(Collector):
             logging.error("Ignoring duplicate metric name addition: %s" % (metricName))
             return
         if type == "gauge":
-            labelnames = ["card"]
+            labelnames = ["card", "kfd_id"]
             if labelExtra:
                 for entry in labelExtra:
                     labelnames.append(entry)
@@ -547,7 +548,7 @@ class ROCMSMI(Collector):
             ret = self.__libsmi.rsmi_dev_temp_metric_get(
                 device, self.__temp_location_index, temp_metric, ctypes.byref(temperature)
             )
-            self.__GPUmetrics[metric].labels(card=gpuLabel, location=self.__temp_location_name).set(
+            self.__GPUmetrics[metric].labels(card=gpuLabel, kfd_id=guid, location=self.__temp_location_name).set(
                 temperature.value / 1000.0
             )
 
@@ -558,9 +559,9 @@ class ROCMSMI(Collector):
                 ret = self.__libsmi.rsmi_dev_temp_metric_get(
                     device, self.__temp_memory_location_index, temp_metric, ctypes.byref(temperature)
                 )
-                self.__GPUmetrics[metric].labels(card=gpuLabel, location=self.__temp_memory_location_name).set(
-                    temperature.value / 1000.0
-                )
+                self.__GPUmetrics[metric].labels(
+                    card=gpuLabel, kfd_id=guid, location=self.__temp_memory_location_name
+                ).set(temperature.value / 1000.0)
 
             # --
             # average socket power [micro Watts, converted to Watts]
@@ -570,9 +571,9 @@ class ROCMSMI(Collector):
             else:
                 ret = self.__libsmi.rsmi_dev_power_get(device, ctypes.byref(power), ctypes.byref(power_type))
             if ret == 0:
-                self.__GPUmetrics[metric].labels(card=gpuLabel).set(power.value / 1000000.0)
+                self.__GPUmetrics[metric].labels(card=gpuLabel, kfd_id=guid).set(power.value / 1000000.0)
             else:
-                self.__GPUmetrics[metric].labels(card=gpuLabel).set(0.0)
+                self.__GPUmetrics[metric].labels(card=gpuLabel, kfd_id=guid).set(0.0)
 
             # --
             # cumulative energy [micro Joules, converted to Joules]
@@ -586,18 +587,22 @@ class ROCMSMI(Collector):
                 )
                 if ret == 0:
                     energy_uJ = energy.value * energy_resolution.value
-                    self.__GPUmetrics[metric].labels(card=gpuLabel).set(energy_uJ / 1000000.0)
+                    self.__GPUmetrics[metric].labels(card=gpuLabel, kfd_id=guid).set(energy_uJ / 1000000.0)
 
             # --
             # clock speeds [Hz, converted to megaHz]
             try:
                 metric = self.__prefix + "sclk_clock_mhz"
                 ret = self.__libsmi.rsmi_dev_gpu_clk_freq_get(device, freq_system_clock, ctypes.byref(freq))
-                self.__GPUmetrics[metric].labels(card=gpuLabel).set(freq.frequency[freq.current] / 1000000.0)
+                self.__GPUmetrics[metric].labels(card=gpuLabel, kfd_id=guid).set(
+                    freq.frequency[freq.current] / 1000000.0
+                )
 
                 metric = self.__prefix + "mclk_clock_mhz"
                 ret = self.__libsmi.rsmi_dev_gpu_clk_freq_get(device, freq_mem_clock, ctypes.byref(freq))
-                self.__GPUmetrics[metric].labels(card=gpuLabel).set(freq.frequency[freq.current] / 1000000.0)
+                self.__GPUmetrics[metric].labels(card=gpuLabel, kfd_id=guid).set(
+                    freq.frequency[freq.current] / 1000000.0
+                )
             except:
                 pass
 
@@ -605,51 +610,51 @@ class ROCMSMI(Collector):
             # gpu memory [total_vram in bytes]
             metric = self.__prefix + "vram_total_bytes"
             ret = self.__libsmi.rsmi_dev_memory_total_get(device, 0x0, ctypes.byref(vram_total))
-            self.__GPUmetrics[metric].labels(card=gpuLabel).set(vram_total.value)
+            self.__GPUmetrics[metric].labels(card=gpuLabel, kfd_id=guid).set(vram_total.value)
 
             metric = self.__prefix + "vram_used_percentage"
             ret = self.__libsmi.rsmi_dev_memory_usage_get(device, 0x0, ctypes.byref(vram_used))
             percentage = round(100.0 * vram_used.value / vram_total.value, 4)
-            self.__GPUmetrics[metric].labels(card=gpuLabel).set(percentage)
+            self.__GPUmetrics[metric].labels(card=gpuLabel, kfd_id=guid).set(percentage)
 
             metric = self.__prefix + "vram_busy_percentage"
             ret = self.__libsmi.rsmi_dev_memory_busy_percent_get(device, ctypes.byref(vram_busy))
-            self.__GPUmetrics[metric].labels(card=gpuLabel).set(vram_busy.value)
+            self.__GPUmetrics[metric].labels(card=gpuLabel, kfd_id=guid).set(vram_busy.value)
 
             # --
             # utilization
             metric = self.__prefix + "utilization_percentage"
             ret = self.__libsmi.rsmi_dev_busy_percent_get(device, ctypes.byref(utilization))
-            self.__GPUmetrics[metric].labels(card=gpuLabel).set(utilization.value)
+            self.__GPUmetrics[metric].labels(card=gpuLabel, kfd_id=guid).set(utilization.value)
 
             # --
             # RAS counts
             if self.__ecc_ras_monitoring:
                 for key, block in self.__eccBlocks.items():
                     ret = self.__libsmi.rsmi_dev_ecc_count_get(device, block, ctypes.byref(ras_counts))
-                    self.__GPUmetrics[self.__prefix + "ras_%s_correctable_count" % key].labels(card=gpuLabel).set(
-                        ras_counts.correctable_err
-                    )
-                    self.__GPUmetrics[self.__prefix + "ras_%s_uncorrectable_count" % key].labels(card=gpuLabel).set(
-                        ras_counts.uncorrectable_err
-                    )
+                    self.__GPUmetrics[self.__prefix + "ras_%s_correctable_count" % key].labels(
+                        card=gpuLabel, kfd_id=guid
+                    ).set(ras_counts.correctable_err)
+                    self.__GPUmetrics[self.__prefix + "ras_%s_uncorrectable_count" % key].labels(
+                        card=gpuLabel, kfd_id=guid
+                    ).set(ras_counts.uncorrectable_err)
             # --
             # power cap
             if self.__power_cap_monitoring:
                 metric = self.__prefix + "power_cap_watts"
                 ret = self.__libsmi.rsmi_dev_power_cap_get(device, 0x0, ctypes.byref(power))
                 # rsmi value in microwatts -> convert to watt
-                self.__GPUmetrics[metric].labels(card=gpuLabel).set(power.value / 1000000)
+                self.__GPUmetrics[metric].labels(card=gpuLabel, kfd_id=guid).set(power.value / 1000000)
 
             # --
             # CU occupancy
             if self.__cu_occupancy_monitoring:
                 metric = self.__prefix + "num_compute_units"
-                self.__GPUmetrics[metric].labels(card=gpuLabel).set(self.__num_compute_units[i])
+                self.__GPUmetrics[metric].labels(card=gpuLabel, kfd_id=guid).set(self.__num_compute_units[i])
 
                 metric = self.__prefix + "compute_unit_occupancy"
                 cu_occupancy = get_occupancy(guid)
-                self.__GPUmetrics[metric].labels(card=gpuLabel).set(cu_occupancy)
+                self.__GPUmetrics[metric].labels(card=gpuLabel, kfd_id=guid).set(cu_occupancy)
 
             # --
             # XGMI data xfer
@@ -661,7 +666,11 @@ class ROCMSMI(Collector):
                 for index in self.__xgmi_links:
                     read_total += gpu_metrics.xgmi_read_data_acc[index]
                     write_total += gpu_metrics.xgmi_write_data_acc[index]
-                self.__GPUmetrics[self.__prefix + "xgmi_total_read_kilobytes"].labels(card=gpuLabel).set(read_total)
-                self.__GPUmetrics[self.__prefix + "xgmi_total_write_kilobytes"].labels(card=gpuLabel).set(write_total)
+                self.__GPUmetrics[self.__prefix + "xgmi_total_read_kilobytes"].labels(card=gpuLabel, kfd_id=guid).set(
+                    read_total
+                )
+                self.__GPUmetrics[self.__prefix + "xgmi_total_write_kilobytes"].labels(card=gpuLabel, kfd_id=guid).set(
+                    write_total
+                )
 
         return

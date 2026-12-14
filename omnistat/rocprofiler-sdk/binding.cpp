@@ -43,7 +43,8 @@ NB_MODULE(rocprofiler_sdk_extension, m) {
     nb::class_<omnistat::DeviceSampler>(m, "DeviceSampler")
         .def("start", &omnistat::DeviceSampler::start, "counters"_a)
         .def("sample", &omnistat::DeviceSampler::sample)
-        .def("stop", &omnistat::DeviceSampler::stop);
+        .def("stop", &omnistat::DeviceSampler::stop)
+        .def_prop_ro("kfd_id", &omnistat::DeviceSampler::kfd_id);
 
     nb::bind_vector<std::vector<std::shared_ptr<omnistat::DeviceSampler>>>(m, "DeviceSamplerList");
 
