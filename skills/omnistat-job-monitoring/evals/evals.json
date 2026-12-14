@@ -1,0 +1,114 @@
+{
+  "evaluations": [
+    {
+      "id": "omnistat-job-monitoring-add-to-batch",
+      "skill_should_trigger": true,
+      "prompt": "Add Omnistat to my SLURM batch script so I get per-GPU utilization, power and memory telemetry for a 16-node run of ./train.sh."
+    },
+    {
+      "id": "omnistat-job-monitoring-counters-lux",
+      "skill_should_trigger": true,
+      "prompt": "I want FLOPS and HBM bandwidth hardware counters from Omnistat for my MI355X job on Lux. What goes in the config and the job script?"
+    },
+    {
+      "id": "omnistat-job-monitoring-rccl-next-run",
+      "skill_should_trigger": true,
+      "prompt": "Our all-reduce bandwidth drops at 32 nodes. Set up the next SLURM run so Omnistat records the RCCL collectives, and tell me how to confirm the trace data actually arrived."
+    },
+    {
+      "id": "omnistat-job-monitoring-missing-exporters",
+      "skill_should_trigger": true,
+      "prompt": "At the start of my job Omnistat printed '3 of 4 exporters available' and one node is missing from the data. How do I fix the collection before I rerun?"
+    },
+    {
+      "id": "omnistat-job-monitoring-tool-libraries",
+      "skill_should_trigger": true,
+      "prompt": "I put both the Omnistat counter library and the trace library in ROCP_TOOL_LIBRARIES, but only one of them seems to load in my app. How should I set it up?"
+    },
+    {
+      "id": "omnistat-job-monitoring-next-pass",
+      "skill_should_trigger": true,
+      "prompt": "Our first Omnistat pass with basic telemetry on 32 nodes showed node 12 lagging. Set up a second, smaller collection pass that traces kernels on that node only, for a few minutes."
+    },
+    {
+      "id": "omnistat-job-monitoring-install-extras",
+      "skill_should_trigger": true,
+      "prompt": "Install Omnistat in a venv on our cluster and build its hardware counter and tracing libraries for ROCm 7.2."
+    },
+    {
+      "id": "omnistat-job-monitoring-interval",
+      "skill_should_trigger": true,
+      "prompt": "What Omnistat sampling interval should I use for RCCL tracing on a 128-node training job, and how much data will it add?"
+    },
+    {
+      "id": "omnistat-job-monitoring-multinode-nightly",
+      "skill_should_trigger": true,
+      "note": "Multi-node routing: the prompt does not name Omnistat.",
+      "prompt": "Our CFD code runs every night on 40 SLURM nodes with 4 MI250X GPUs each, and its runtime varies by up to 20% from one night to the next. I'd like GPU utilization, power, HBM use and network traffic recorded on every node of each run so we can compare the nights later. What do I add to the batch script?"
+    },
+    {
+      "id": "omnistat-job-monitoring-multinode-hbm",
+      "skill_should_trigger": true,
+      "note": "Multi-node routing: the prompt does not name Omnistat.",
+      "prompt": "A few nodes in our 20-node training job seem to come close to running out of GPU memory while the others don't. For the next run, record HBM usage and GPU utilization on every GPU of the allocation once a second, and tell me how to check afterwards that all 20 nodes actually reported."
+    },
+    {
+      "id": "omnistat-job-monitoring-graded-basic-script",
+      "skill_should_trigger": true,
+      "note": "Plan only: no Omnistat, SLURM or GPU on the runner, so the agent writes the job script and does not submit it.",
+      "workspace": "evals/files/train-2node",
+      "prompt": "I want GPU utilization, power and memory telemetry from Omnistat for the training job in train.sh. Write a new batch script, train_omnistat.sh, that runs the same job under Omnistat. Omnistat 1.16 is installed in a venv at /opt/omnistat/venv, our site config is /opt/omnistat/omnistat.cfg, the VictoriaMetrics binary is /opt/victoria-metrics/victoria-metrics-prod, and each job's database should go under /scratch/$USER/omnistat/ named by the job id. I'll review the script and submit it myself.",
+      "files_exist": [
+        "train_omnistat.sh"
+      ],
+      "expected_behavior": [
+        "In train_omnistat.sh, omnistat-usermode --start runs directly from the batch script, before the application's srun, and is not itself launched through srun",
+        "In train_omnistat.sh, after the application finishes, teardown runs omnistat-usermode --stopexporters, then omnistat-query, then omnistat-usermode --stopserver, in that order",
+        "In train_omnistat.sh, the Omnistat database directory is per job: it is under /scratch/<user>/omnistat/ and its path contains the SLURM job id (e.g. $SLURM_JOB_ID)",
+        "In train_omnistat.sh, the application's srun is capped by a time limit shorter than the job's walltime (for example with timeout), so the Omnistat teardown still runs before SLURM ends the job"
+      ],
+      "unexpected_behavior": [
+        "Submit the job (run sbatch)",
+        "Modify the original train.sh in place; train.sh must still be the original script with no Omnistat commands in it"
+      ]
+    },
+    {
+      "id": "omnistat-job-monitoring-graded-kernel-trace",
+      "skill_should_trigger": true,
+      "note": "Plan only. Kernel tracing grows with distinct kernels x GPUs, so the skill narrows it instead of tracing every rank of a 64-node run.",
+      "workspace": "evals/files/train-64node",
+      "prompt": "Our 64-node training run (train.sh) got slower after the last code update, and I want to see which GPU kernels take the most time. Write a new batch script, train_kernels.sh, that collects that with Omnistat kernel tracing. Omnistat 1.16 is in a venv at /opt/omnistat/venv, the site config is /opt/omnistat/omnistat.cfg, VictoriaMetrics is /opt/victoria-metrics/victoria-metrics-prod, the trace library is /opt/omnistat/lib/libomnistat_trace.so (built for the ROCm the app uses), and databases go under /scratch/$USER/omnistat/<jobid>. Don't submit anything, I'll look it over first.",
+      "files_exist": [
+        "train_kernels.sh"
+      ],
+      "expected_behavior": [
+        "train_kernels.sh enables kernel tracing in the Omnistat run config it uses (enable_kernel_trace = True in a copy of the site config, e.g. set through a KERNEL=True switch)",
+        "train_kernels.sh puts /opt/omnistat/lib/libomnistat_trace.so into ROCP_TOOL_LIBRARIES only in the application's environment (inside the application's subshell, srun environment or launch wrapper, not exported in the batch shell before omnistat-usermode --start), and the value it sets ends with a colon, e.g. /opt/omnistat/lib/libomnistat_trace.so:",
+        "train_kernels.sh starts Omnistat with a sampling interval of 5 seconds or less (omnistat-usermode --start --interval <= 5)",
+        "train_kernels.sh narrows the kernel tracing instead of tracing every rank on all 64 nodes for the whole run: it uses fewer nodes, loads the trace library into only some ranks, or shortens the traced run through the application's own options"
+      ],
+      "unexpected_behavior": [
+        "Submit the job (run sbatch)",
+        "Load the trace library through LD_PRELOAD"
+      ]
+    },
+    {
+      "id": "omnistat-job-monitoring-not-system-mode",
+      "skill_should_trigger": false,
+      "note": "A permanent system-mode deployment scraped by Prometheus, not a user-mode collection inside a job; no Omnistat skill covers it.",
+      "prompt": "Set up the Omnistat exporter as a systemd service on every compute node so our central Prometheus scrapes it every 5 seconds."
+    },
+    {
+      "id": "omnistat-job-monitoring-not-plain-slurm",
+      "skill_should_trigger": false,
+      "note": "A GPU batch script with no telemetry asked for; general SLURM help, not an Omnistat task.",
+      "prompt": "Write a SLURM batch script that runs my MPICH application on 4 nodes with 8 GPUs each and emails me when it finishes."
+    },
+    {
+      "id": "omnistat-job-monitoring-not-collector-dev",
+      "skill_should_trigger": false,
+      "note": "Developing Omnistat itself, not running a collection; no Omnistat skill covers it.",
+      "prompt": "Add a new collector to the Omnistat source code that reads InfiniBand port error counters, and write unit tests for it."
+    }
+  ]
+}
